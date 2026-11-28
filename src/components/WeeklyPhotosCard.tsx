@@ -13,12 +13,15 @@ import {
   Eye,
   EyeOff,
   ImagePlus,
+  Layers,
   Pencil,
   Plus,
   RefreshCw,
+  RotateCcw,
   Ruler,
   Save,
   ScanLine,
+  SlidersHorizontal,
   Sparkles,
   Target,
   Trash2,
@@ -44,6 +47,13 @@ import {
   shrinkDataUrlForCloud,
   WeeklyPhotoRecord,
 } from "../utils/weeklyPhotoStorage";
+import {
+  DEFAULT_EDGE_DETECTION_CONFIG,
+  EDGE_DETECTION_PRESETS,
+  EdgeDetectionConfig,
+  loadEdgeDetectionConfig,
+  saveEdgeDetectionConfig,
+} from "../utils/bodyEdgeDetection";
 import {
   AnnotatedProgressPhoto,
   buildFallbackTracesForAngle,
@@ -217,6 +227,58 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
   );
   const [isDownloadingPng, setIsDownloadingPng] = useState(false);
 
+  // Adjustable Sobel + Gaussian edge detection state (persisted in localStorage)
+  const [edgeConfig, setEdgeConfig] = useState<EdgeDetectionConfig>(() =>
+    loadEdgeDetectionConfig()
+  );
+  const [showEdgeControls, setShowEdgeControls] = useState(false);
+  const [angleEdgeMeta, setAngleEdgeMeta] = useState<
+    Partial<
+      Record<
+        PhotoAngle,
+        { confidencePct: number; snappedCount: number; totalTraces: number }
+      >
+    >
+  >({});
+
+  const updateEdgeConfig = (patch: Partial<EdgeDetectionConfig>) => {
+    setEdgeConfig((prev) => {
+      const next = { ...prev, ...patch };
+      saveEdgeDetectionConfig(next);
+      return next;
+    });
+  };
+
+  const handleResetEdgeConfig = () => {
+    const reset = { ...DEFAULT_EDGE_DETECTION_CONFIG };
+    setEdgeConfig(reset);
+    saveEdgeDetectionConfig(reset);
+  };
+
+  const activePresetId = useMemo(() => {
+    const match = EDGE_DETECTION_PRESETS.find(
+      (p) =>
+        p.config.sensitivity === edgeConfig.sensitivity &&
+        p.config.smoothing === edgeConfig.smoothing &&
+        p.config.marginBias === edgeConfig.marginBias
+    );
+    return match?.id ?? null;
+  }, [edgeConfig.sensitivity, edgeConfig.smoothing, edgeConfig.marginBias]);
+
+  const edgeAlignmentSummary = useMemo(() => {
+    const entries = Object.values(angleEdgeMeta).filter(
+      (m): m is { confidencePct: number; snappedCount: number; totalTraces: number } =>
+        Boolean(m && m.totalTraces > 0)
+    );
+    if (entries.length === 0) return null;
+    const avgConfidence = Math.round(
+      entries.reduce((acc, m) => acc + m.confidencePct, 0) / entries.length
+    );
+    const snapped = entries.reduce((acc, m) => acc + m.snappedCount, 0);
+    const total = entries.reduce((acc, m) => acc + m.totalTraces, 0);
+    return { avgConfidence, snapped, total };
+  }, [angleEdgeMeta]);
+
   // Inline editing state for the 10 body circumferences
   const [isEditingAiMeasures, setIsEditingAiMeasures] = useState(false);
   const [aiMeasureDraft, setAiMeasureDraft] = useState<
@@ -368,10 +430,11 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authUid]);
 
-  // Reset inline measurement edit state when switching weeks
+  // Reset inline measurement edit state and edge readout when switching weeks
   useEffect(() => {
     setIsEditingAiMeasures(false);
     setAiMeasureError(null);
+    setAngleEdgeMeta({});
   }, [selectedId]);
 
   // Cleanup debounce timer on unmount
@@ -1080,6 +1143,7 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
         traces,
         usingFallbackTraces: isAngleUsingFallback(activeRecord, lightboxAngle),
         idealConfig: buildIdealConfig(lightboxAngle, activeRecord.weightKg),
+        edgeConfig: { ...edgeConfig, showEdgeMap: false },
         angleLabel,
         weekLabel: activeRecord.weekLabel,
         dateLabel: formatDateBr(
@@ -1436,6 +1500,7 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                           compareAngle,
                           rec.weightKg
                         )}
+                        edgeConfig={edgeConfig}
                         highlightedKey={highlightedKey}
                         onSelectTrace={(key) =>
                           setHighlightedKey((prev) =>
@@ -1734,6 +1799,191 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                     <span>Traços na foto: {showTraces ? "ON" : "OFF"}</span>
                   </button>
                 )}
+
+                <button
+                  type="button"
+                  aria-expanded={showEdgeControls}
+                  onClick={() => setShowEdgeControls((prev) => !prev)}
+                  className={`min-h-[32px] px-3 py-1 rounded-lg text-xs font-bold border inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                    showEdgeControls || edgeConfig.showEdgeMap
+                      ? "bg-[#FF6B00] text-white border-[#FF6B00]"
+                      : "bg-white dark:bg-[#151518] text-[#0F172A] dark:text-white border-[#E2E8F0] dark:border-[#26262B] hover:border-[#FF6B00]"
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>Ajustar Bordas</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Adjustable Sobel + Gaussian Edge Detection Calibration Panel */}
+          {activePhotoCount > 0 && showEdgeControls && (
+            <div className="rounded-xl bg-[#F8FAFC] dark:bg-[#111114] border border-[#E2E8F0] dark:border-[#26262B] p-4 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#E2E8F0] dark:border-[#26262B]">
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                    <h3 className="text-xs sm:text-sm font-bold text-[#0F172A] dark:text-white flex items-center gap-1.5">
+                      <SlidersHorizontal className="w-4 h-4 text-[#FF6B00] shrink-0" />
+                      <span>Detecção de Bordas Ajustável (Sobel + Gaussiano)</span>
+                    </h3>
+                    {edgeAlignmentSummary && (
+                      <span className="font-mono text-[11px] font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+                        · Encaixe {edgeAlignmentSummary.avgConfidence}% (
+                        {edgeAlignmentSummary.snapped}/{edgeAlignmentSummary.total}{" "}
+                        traços)
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-[#64748B] dark:text-[#A1A1AA]">
+                    Calibre a leitura dos contornos corporais em tempo real para eliminar sombras de parede, azulejos ou erro de sobreposição.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateEdgeConfig({ showEdgeMap: !edgeConfig.showEdgeMap })
+                    }
+                    className={`min-h-[34px] px-3 py-1.5 rounded-lg text-xs font-bold border inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                      edgeConfig.showEdgeMap
+                        ? "bg-sky-600 text-white border-sky-600"
+                        : "bg-white dark:bg-[#151518] text-[#0F172A] dark:text-white border-[#E2E8F0] dark:border-[#26262B] hover:border-sky-500"
+                    }`}
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    <span>
+                      Mapa de bordas: {edgeConfig.showEdgeMap ? "ON" : "OFF"}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleResetEdgeConfig}
+                    className="min-h-[34px] px-3 py-1.5 rounded-lg text-xs font-semibold border border-[#E2E8F0] dark:border-[#26262B] bg-white dark:bg-[#151518] hover:border-[#FF6B00] text-[#475569] dark:text-[#D4D4D8] inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Restaurar padrão</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Quick Calibration Presets */}
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[11px] font-semibold text-[#64748B] dark:text-[#A1A1AA] mr-1">
+                  Perfis rápidos:
+                </span>
+                {EDGE_DETECTION_PRESETS.map((preset) => {
+                  const active = activePresetId === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      title={preset.description}
+                      onClick={() => updateEdgeConfig(preset.config)}
+                      className={`min-h-[32px] px-3 py-1 rounded-lg text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                        active
+                          ? "bg-[#0F172A] dark:bg-white text-white dark:text-[#0F172A] border-[#0F172A] dark:border-white"
+                          : "bg-white dark:bg-[#151518] text-[#475569] dark:text-[#D4D4D8] border-[#E2E8F0] dark:border-[#26262B] hover:border-[#FF6B00]"
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* 3 Real-Time Edge-Detection Sliders */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="rounded-lg bg-white dark:bg-[#151518] border border-[#E2E8F0] dark:border-[#26262B] p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="edge-sensitivity-slider"
+                      className="text-xs font-bold text-[#0F172A] dark:text-white"
+                    >
+                      Sensibilidade de bordas
+                    </label>
+                    <span className="font-mono text-xs font-bold tabular-nums text-[#FF6B00]">
+                      {edgeConfig.sensitivity}%
+                    </span>
+                  </div>
+                  <input
+                    id="edge-sensitivity-slider"
+                    type="range"
+                    min={15}
+                    max={95}
+                    step={1}
+                    value={edgeConfig.sensitivity}
+                    onChange={(e) =>
+                      updateEdgeConfig({ sensitivity: Number(e.target.value) })
+                    }
+                    className="w-full accent-[#FF6B00] cursor-pointer"
+                  />
+                  <p className="text-[11px] text-[#64748B] dark:text-[#A1A1AA] leading-snug">
+                    Menor ignora sombras e azulejos; maior detecta contornos suaves.
+                  </p>
+                </div>
+
+                <div className="rounded-lg bg-white dark:bg-[#151518] border border-[#E2E8F0] dark:border-[#26262B] p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="edge-smoothing-slider"
+                      className="text-xs font-bold text-[#0F172A] dark:text-white"
+                    >
+                      Suavização anti-ruído
+                    </label>
+                    <span className="font-mono text-xs font-bold tabular-nums text-[#FF6B00]">
+                      Nível {edgeConfig.smoothing}
+                    </span>
+                  </div>
+                  <input
+                    id="edge-smoothing-slider"
+                    type="range"
+                    min={0}
+                    max={4}
+                    step={1}
+                    value={edgeConfig.smoothing}
+                    onChange={(e) =>
+                      updateEdgeConfig({ smoothing: Number(e.target.value) })
+                    }
+                    className="w-full accent-[#FF6B00] cursor-pointer"
+                  />
+                  <p className="text-[11px] text-[#64748B] dark:text-[#A1A1AA] leading-snug">
+                    Filtro Gaussiano que remove linhas de rejunte e granulação da câmera.
+                  </p>
+                </div>
+
+                <div className="rounded-lg bg-white dark:bg-[#151518] border border-[#E2E8F0] dark:border-[#26262B] p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="edge-margin-slider"
+                      className="text-xs font-bold text-[#0F172A] dark:text-white"
+                    >
+                      Ajuste fino do contorno
+                    </label>
+                    <span className="font-mono text-xs font-bold tabular-nums text-[#FF6B00]">
+                      {edgeConfig.marginBias > 0
+                        ? `+${edgeConfig.marginBias}`
+                        : edgeConfig.marginBias}
+                    </span>
+                  </div>
+                  <input
+                    id="edge-margin-slider"
+                    type="range"
+                    min={-12}
+                    max={12}
+                    step={1}
+                    value={edgeConfig.marginBias}
+                    onChange={(e) =>
+                      updateEdgeConfig({ marginBias: Number(e.target.value) })
+                    }
+                    className="w-full accent-[#FF6B00] cursor-pointer"
+                  />
+                  <p className="text-[11px] text-[#64748B] dark:text-[#A1A1AA] leading-snug">
+                    Negativo recua para dentro da silhueta; positivo expande as pontas.
+                  </p>
+                </div>
               </div>
             </div>
           )}
@@ -1828,6 +2078,21 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                           slot.key,
                           activeRecord.weightKg
                         )}
+                        edgeConfig={edgeConfig}
+                        onDetectionMeta={(meta) => {
+                          setAngleEdgeMeta((prev) => {
+                            const cur = prev[slot.key];
+                            if (
+                              cur &&
+                              cur.confidencePct === meta.confidencePct &&
+                              cur.snappedCount === meta.snappedCount &&
+                              cur.totalTraces === meta.totalTraces
+                            ) {
+                              return prev;
+                            }
+                            return { ...prev, [slot.key]: meta };
+                          });
+                        }}
                         highlightedKey={highlightedKey}
                         onSelectTrace={(key) =>
                           setHighlightedKey((prev) =>
@@ -2567,6 +2832,21 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
 
                 <button
                   type="button"
+                  onClick={() =>
+                    updateEdgeConfig({ showEdgeMap: !edgeConfig.showEdgeMap })
+                  }
+                  className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                    edgeConfig.showEdgeMap
+                      ? "bg-sky-600 text-white"
+                      : "bg-white/10 text-[#D4D4D8] hover:bg-white/20"
+                  }`}
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  <span>Bordas {edgeConfig.showEdgeMap ? "ON" : "OFF"}</span>
+                </button>
+
+                <button
+                  type="button"
                   disabled={isDownloadingPng}
                   onClick={() => void handleDownloadLightboxPng()}
                   className="min-h-[34px] px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
@@ -2586,7 +2866,7 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
               </div>
             </div>
 
-            <div className="bg-black flex-1 min-h-[320px] h-[66vh] max-h-[66vh] w-full overflow-hidden">
+            <div className="bg-black flex-1 min-h-[320px] h-[62vh] max-h-[62vh] w-full overflow-hidden">
               <AnnotatedProgressPhoto
                 src={activeRecord.photos[lightboxAngle]!}
                 alt={`Foto ampliada ${lightboxAngle}`}
@@ -2600,12 +2880,72 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                   lightboxAngle,
                   activeRecord.weightKg
                 )}
+                edgeConfig={edgeConfig}
                 highlightedKey={highlightedKey}
                 onSelectTrace={(key) =>
                   setHighlightedKey((prev) => (prev === key ? null : key))
                 }
                 compact={false}
               />
+            </div>
+
+            {/* Compact Live Edge Calibration Strip inside Lightbox */}
+            <div className="px-4 py-2.5 border-t border-[#26262B] bg-[#111114] grid grid-cols-1 sm:grid-cols-3 gap-3 text-[11px] text-[#D4D4D8]">
+              <label className="flex items-center gap-2">
+                <span className="whitespace-nowrap font-semibold">Sensib.</span>
+                <input
+                  type="range"
+                  min={15}
+                  max={95}
+                  step={1}
+                  value={edgeConfig.sensitivity}
+                  onChange={(e) =>
+                    updateEdgeConfig({ sensitivity: Number(e.target.value) })
+                  }
+                  className="w-full accent-[#FF6B00] cursor-pointer"
+                />
+                <span className="font-mono font-bold tabular-nums text-[#FF6B00] w-8 text-right">
+                  {edgeConfig.sensitivity}%
+                </span>
+              </label>
+
+              <label className="flex items-center gap-2">
+                <span className="whitespace-nowrap font-semibold">Filtro</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={4}
+                  step={1}
+                  value={edgeConfig.smoothing}
+                  onChange={(e) =>
+                    updateEdgeConfig({ smoothing: Number(e.target.value) })
+                  }
+                  className="w-full accent-[#FF6B00] cursor-pointer"
+                />
+                <span className="font-mono font-bold tabular-nums text-[#FF6B00] w-6 text-right">
+                  {edgeConfig.smoothing}
+                </span>
+              </label>
+
+              <label className="flex items-center gap-2">
+                <span className="whitespace-nowrap font-semibold">Margem</span>
+                <input
+                  type="range"
+                  min={-12}
+                  max={12}
+                  step={1}
+                  value={edgeConfig.marginBias}
+                  onChange={(e) =>
+                    updateEdgeConfig({ marginBias: Number(e.target.value) })
+                  }
+                  className="w-full accent-[#FF6B00] cursor-pointer"
+                />
+                <span className="font-mono font-bold tabular-nums text-[#FF6B00] w-7 text-right">
+                  {edgeConfig.marginBias > 0
+                    ? `+${edgeConfig.marginBias}`
+                    : edgeConfig.marginBias}
+                </span>
+              </label>
             </div>
 
             <div className="px-4 py-3 border-t border-[#26262B] flex items-center justify-center gap-2">

@@ -1,5 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  DetectedHorizontalBody,
+  detectHorizontalBodyWithEdges,
+  EdgeDetectionConfig,
+} from "../utils/bodyEdgeDetection";
+import {
   AiBodyMeasurementsEstimate,
   CircumferenceKey,
   CircumferenceTraceLine,
@@ -80,519 +85,6 @@ function normalizeText(raw: string): string {
     .toLowerCase()
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "");
-}
-
-interface DetectedHorizontalBody {
-  traces: CircumferenceTraceLine[];
-  sideFacing?: "left" | "right";
-}
-
-function rgbDist(
-  r1: number,
-  g1: number,
-  b1: number,
-  r2: number,
-  g2: number,
-  b2: number
-): number {
-  const dr = r1 - r2;
-  const dg = g1 - g2;
-  const db = b1 - b2;
-  return Math.sqrt(dr * dr + dg * dg + db * db);
-}
-
-function medianNum(arr: number[], fallback: number): number {
-  if (!arr.length) return fallback;
-  const s = [...arr].sort((a, b) => a - b);
-  const m = Math.floor(s.length / 2);
-  return s.length % 2 === 0 ? (s[m - 1] + s[m]) / 2 : s[m];
-}
-
-/**
- * Pixel-accurate body-color & background-aware horizontal edge detector.
- * Samples median left/right background strips per row AND the person's own
- * torso/clothing core colors, rejects bright window glare & wall tiles,
- * then ray-marches outward from the person's true centerline (and each leg's center)
- * so every horizontal circumference trace locks 100% onto the real body contour.
- */
-function detectHorizontalBodyFromImage(
-  img: HTMLImageElement,
-  baseTraces: CircumferenceTraceLine[],
-  angle: PhotoAngle,
-  measureTraces: boolean
-): DetectedHorizontalBody | null {
-  try {
-    const w = 120;
-    const h = 160;
-    const canvas = document.createElement("canvas");
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext("2d", { willReadFrequently: true });
-    if (!ctx) return null;
-    ctx.drawImage(img, 0, 0, w, h);
-    const data = ctx.getImageData(0, 0, w, h).data;
-
-    // 1. Compute robust median Left & Right background RGB per row (immune to thin dark window frames)
-    const bgL = new Float32Array(h * 3);
-    const bgR = new Float32Array(h * 3);
-    const lR: number[] = [];
-    const lG: number[] = [];
-    const lB: number[] = [];
-    const rR: number[] = [];
-    const rG: number[] = [];
-    const rB: number[] = [];
-
-    for (let y = 0; y < h; y++) {
-      lR.length = 0;
-      lG.length = 0;
-      lB.length = 0;
-      rR.length = 0;
-      rG.length = 0;
-      rB.length = 0;
-
-      for (let dy = -1; dy <= 1; dy++) {
-        const sy = clamp(y + dy, 0, h - 1);
-        // Sample columns 2..15 on left and w-16..w-3 on right
-        for (let x = 2; x <= 15; x += 2) {
-          const idx = (sy * w + x) * 4;
-          lR.push(data[idx]);
-          lG.push(data[idx + 1]);
-          lB.push(data[idx + 2]);
-        }
-        for (let x = w - 16; x <= w - 3; x += 2) {
-          const idx = (sy * w + x) * 4;
-          rR.push(data[idx]);
-          rG.push(data[idx + 1]);
-          rB.push(data[idx + 2]);
-        }
-      }
-
-      bgL[y * 3] = medianNum(lR, 200);
-      bgL[y * 3 + 1] = medianNum(lG, 200);
-      bgL[y * 3 + 2] = medianNum(lB, 200);
-      bgR[y * 3] = medianNum(rR, 180);
-      bgR[y * 3 + 1] = medianNum(rG, 180);
-      bgR[y * 3 + 2] = medianNum(rB, 180);
-    }
-
-    const getBgDist = (x: number, y: number): number => {
-      const idx = (y * w + x) * 4;
-      const r = data[idx];
-      const g = data[idx + 1];
-      const b = data[idx + 2];
-      const dL = rgbDist(r, g, b, bgL[y * 3], bgL[y * 3 + 1], bgL[y * 3 + 2]);
-      const dR = rgbDist(r, g, b, bgR[y * 3], bgR[y * 3 + 1], bgR[y * 3 + 2]);
-      return Math.min(dL, dR);
-    };
-
-    const isWindowGlare = (r: number, g: number, b: number): boolean => {
-      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-      const chroma = Math.max(r, g, b) - Math.min(r, g, b);
-      return lum > 214 && chroma < 24;
-    };
-
-    // 2. Locate rough torso center inside central portrait zone [22%..78%] ignoring bright window glare
-    const roughCenters: number[] = [];
-    for (let y = Math.floor(h * 0.28); y <= Math.floor(h * 0.66); y++) {
-      let sumX = 0;
-      let sumW = 0;
-      for (let x = Math.floor(w * 0.22); x <= Math.floor(w * 0.78); x++) {
-        const idx = (y * w + x) * 4;
-        const r = data[idx];
-        const g = data[idx + 1];
-        const b = data[idx + 2];
-        if (isWindowGlare(r, g, b)) continue;
-        const dBg = getBgDist(x, y);
-        if (dBg < 26) continue;
-        // Center prior favors the person in the frame over peripheral wall furniture
-        const centerPrior = 1 - Math.abs(x / w - 0.5) * 0.7;
-        const weight = dBg * centerPrior;
-        sumX += x * weight;
-        sumW += weight;
-      }
-      if (sumW > 120) {
-        roughCenters.push(sumX / sumW);
-      }
-    }
-    if (roughCenters.length < 8) return null;
-    const roughCx = clamp(medianNum(roughCenters, w * 0.5), w * 0.24, w * 0.76);
-
-    // 3. Sample the person's ACTUAL upper-body (skin/shirt) and lower-body (shorts/pants) RGB colors
-    const sampleCoreColor = (
-      yStartFrac: number,
-      yEndFrac: number,
-      halfCols: number
-    ): [number, number, number] => {
-      const rs: number[] = [];
-      const gs: number[] = [];
-      const bs: number[] = [];
-      const x0 = clamp(Math.round(roughCx - halfCols), 4, w - 5);
-      const x1 = clamp(Math.round(roughCx + halfCols), x0, w - 5);
-      for (let y = Math.floor(h * yStartFrac); y <= Math.floor(h * yEndFrac); y++) {
-        for (let x = x0; x <= x1; x++) {
-          const idx = (y * w + x) * 4;
-          const r = data[idx];
-          const g = data[idx + 1];
-          const b = data[idx + 2];
-          if (isWindowGlare(r, g, b)) continue;
-          rs.push(r);
-          gs.push(g);
-          bs.push(b);
-        }
-      }
-      return [medianNum(rs, 120), medianNum(gs, 95), medianNum(bs, 80)];
-    };
-
-    const upperRgb = sampleCoreColor(0.3, 0.49, 6);
-    const lowerRgb = sampleCoreColor(0.54, 0.65, 6);
-    const upperIsBright =
-      0.299 * upperRgb[0] + 0.587 * upperRgb[1] + 0.114 * upperRgb[2] > 205;
-
-    // 4. Build clean per-pixel body mask (1 = belongs to person's body/clothing, 0 = background)
-    const bodyMask = new Uint8Array(w * h);
-    for (let y = 0; y < h; y++) {
-      const inUpperZone = y < h * 0.51;
-      const inLowerZone = y >= h * 0.51 && y < h * 0.72;
-      for (let x = 2; x < w - 2; x++) {
-        const idx = (y * w + x) * 4;
-        const r = data[idx];
-        const g = data[idx + 1];
-        const b = data[idx + 2];
-
-        const dUp = rgbDist(r, g, b, upperRgb[0], upperRgb[1], upperRgb[2]);
-        const dLow = rgbDist(r, g, b, lowerRgb[0], lowerRgb[1], lowerRgb[2]);
-        const dBody = inUpperZone
-          ? dUp
-          : inLowerZone
-          ? Math.min(dUp * 1.12, dLow)
-          : Math.min(dUp, dLow);
-
-        if (isWindowGlare(r, g, b) && !(upperIsBright && dBody < 24)) {
-          continue;
-        }
-
-        const dBg = getBgDist(x, y);
-        if (dBg < 20) continue;
-
-        // Pixel belongs to the person if it's closer to their real skin/clothes than background,
-        // or has very strong foreground contrast against both left and right backgrounds
-        if (
-          dBody <= dBg * 1.18 ||
-          (dBody <= 64 && dBg >= 24) ||
-          dBg >= 62
-        ) {
-          bodyMask[y * w + x] = 1;
-        }
-      }
-    }
-
-    // 5. Helper: ray-march outward from seedX inside a 5-row vertical band to get exact connected body edges
-    const marchRowBand = (
-      yNorm: number,
-      searchMinX: number,
-      searchMaxX: number,
-      seedX: number,
-      maxGapPx = 1
-    ): { lx: number; rx: number } | null => {
-      const yCenter = clamp(Math.round((yNorm / 1000) * h), 2, h - 3);
-      const colSolid = new Uint8Array(w);
-      for (let x = searchMinX; x <= searchMaxX; x++) {
-        let hits = 0;
-        for (let dy = -2; dy <= 2; dy++) {
-          hits += bodyMask[(yCenter + dy) * w + x];
-        }
-        // Require at least 3 of 5 rows to be solid body to ignore single-row noise or thin tile grout
-        if (hits >= 3) colSolid[x] = 1;
-      }
-
-      // Find nearest solid body pixel to seedX within search range
-      let startX = clamp(Math.round(seedX), searchMinX, searchMaxX);
-      if (!colSolid[startX]) {
-        let found = -1;
-        const maxOffset = Math.max(startX - searchMinX, searchMaxX - startX);
-        for (let d = 1; d <= maxOffset; d++) {
-          if (startX - d >= searchMinX && colSolid[startX - d]) {
-            found = startX - d;
-            break;
-          }
-          if (startX + d <= searchMaxX && colSolid[startX + d]) {
-            found = startX + d;
-            break;
-          }
-        }
-        if (found === -1) return null;
-        startX = found;
-      }
-
-      let lx = startX;
-      let gap = 0;
-      for (let x = startX - 1; x >= searchMinX; x--) {
-        if (colSolid[x]) {
-          lx = x;
-          gap = 0;
-        } else {
-          gap++;
-          if (gap > maxGapPx) break;
-        }
-      }
-
-      let rx = startX;
-      gap = 0;
-      for (let x = startX + 1; x <= searchMaxX; x++) {
-        if (colSolid[x]) {
-          rx = x;
-          gap = 0;
-        } else {
-          gap++;
-          if (gap > maxGapPx) break;
-        }
-      }
-
-      if (rx - lx < 4) return null;
-      return { lx, rx };
-    };
-
-    // 6. Compute exact clean torso centerline & half-width by ray-marching torso rows
-    const cleanCenters: number[] = [];
-    const cleanHalfs: number[] = [];
-    const searchSpan = Math.round(w * 0.36);
-    for (let yPct = 340; yPct <= 600; yPct += 20) {
-      const seg = marchRowBand(
-        yPct,
-        clamp(Math.round(roughCx - searchSpan), 4, w - 5),
-        clamp(Math.round(roughCx + searchSpan), 4, w - 5),
-        roughCx,
-        1
-      );
-      if (seg) {
-        const half = (seg.rx - seg.lx) / 2;
-        if (half >= w * 0.06 && half <= w * 0.3) {
-          cleanCenters.push((seg.lx + seg.rx) / 2);
-          cleanHalfs.push(half);
-        }
-      }
-    }
-
-    const bodyCxPx = clamp(
-      medianNum(cleanCenters, roughCx),
-      w * 0.22,
-      w * 0.78
-    );
-    const bodyHalfWPx = clamp(
-      medianNum(cleanHalfs, angle === "side" ? w * 0.125 : w * 0.175),
-      angle === "side" ? w * 0.085 : w * 0.12,
-      angle === "side" ? w * 0.22 : w * 0.26
-    );
-
-    // 7. Auto-detect side-profile facing direction ("left" vs "right")
-    let sideFacing: "left" | "right" | undefined;
-    if (angle === "side") {
-      const topSeg = marchRowBand(
-        240,
-        clamp(Math.round(bodyCxPx - bodyHalfWPx * 1.4), 4, w - 5),
-        clamp(Math.round(bodyCxPx + bodyHalfWPx * 1.4), 4, w - 5),
-        bodyCxPx,
-        1
-      );
-      const lowSeg = marchRowBand(
-        760,
-        clamp(Math.round(bodyCxPx - bodyHalfWPx * 1.4), 4, w - 5),
-        clamp(Math.round(bodyCxPx + bodyHalfWPx * 1.4), 4, w - 5),
-        bodyCxPx,
-        1
-      );
-      const bellySeg = marchRowBand(
-        480,
-        clamp(Math.round(bodyCxPx - bodyHalfWPx * 1.6), 4, w - 5),
-        clamp(Math.round(bodyCxPx + bodyHalfWPx * 1.6), 4, w - 5),
-        bodyCxPx,
-        1
-      );
-      if (bellySeg) {
-        const refCx =
-          topSeg && lowSeg
-            ? ((topSeg.lx + topSeg.rx) / 2 + (lowSeg.lx + lowSeg.rx) / 2) / 2
-            : bodyCxPx;
-        const leftReach = refCx - bellySeg.lx;
-        const rightReach = bellySeg.rx - refCx;
-        if (Math.abs(leftReach - rightReach) >= 1.2) {
-          sideFacing = leftReach >= rightReach ? "left" : "right";
-        }
-      }
-    }
-
-    if (!measureTraces || baseTraces.length === 0) {
-      return { traces: baseTraces, sideFacing };
-    }
-
-    // 8. For Front/Back, find the exact vertical gap between the two legs around bodyCxPx
-    let legGapX = Math.round(bodyCxPx);
-    if (angle !== "side") {
-      const gapMin = clamp(Math.round(bodyCxPx - bodyHalfWPx * 0.32), 6, w - 7);
-      const gapMax = clamp(Math.round(bodyCxPx + bodyHalfWPx * 0.32), gapMin, w - 7);
-      let bestGapX = Math.round(bodyCxPx);
-      let minBodyHits = Infinity;
-      for (let x = gapMin; x <= gapMax; x++) {
-        let hits = 0;
-        for (let y = Math.floor(h * 0.64); y <= Math.floor(h * 0.8); y++) {
-          hits += bodyMask[y * w + x];
-        }
-        // Small tie-breaker toward bodyCxPx
-        const score = hits + Math.abs(x - bodyCxPx) * 0.15;
-        if (score < minBodyHits) {
-          minBodyHits = score;
-          bestGapX = x;
-        }
-      }
-      legGapX = bestGapX;
-    }
-
-    // 9. Measure exact pixel-hugging horizontal [x1, x2] for EVERY trace directly on the photo
-    const bodyCxNorm = (bodyCxPx / w) * 1000;
-    const bodyHalfWNorm = (bodyHalfWPx / w) * 1000;
-
-    const measuredTraces: CircumferenceTraceLine[] = baseTraces.map((t) => {
-      // Ensure calf trace sits on the actual calf muscle, not down on the sneakers/ankles
-      const safeY =
-        t.key === "calfCm" ? clamp(t.y, 735, 785) : t.y;
-
-      let searchMinX: number;
-      let searchMaxX: number;
-      let seedX: number;
-      let minSpanNorm = 50;
-      let maxSpanNorm = Math.round(bodyHalfWNorm * 2.55);
-
-      if (angle !== "side" && t.key === "thighRightCm") {
-        // Screen-left thigh
-        searchMinX = clamp(Math.round(bodyCxPx - bodyHalfWPx * 1.18), 4, w - 5);
-        searchMaxX = clamp(legGapX - 1, searchMinX + 6, w - 5);
-        seedX = Math.round((searchMinX + searchMaxX) / 2);
-        minSpanNorm = 48;
-        maxSpanNorm = Math.round(bodyHalfWNorm * 1.12);
-      } else if (angle !== "side" && t.key === "thighLeftCm") {
-        // Screen-right thigh
-        searchMinX = clamp(legGapX + 1, 4, w - 5);
-        searchMaxX = clamp(
-          Math.round(bodyCxPx + bodyHalfWPx * 1.18),
-          searchMinX + 6,
-          w - 5
-        );
-        seedX = Math.round((searchMinX + searchMaxX) / 2);
-        minSpanNorm = 48;
-        maxSpanNorm = Math.round(bodyHalfWNorm * 1.12);
-      } else if (angle !== "side" && t.key === "calfCm") {
-        // Screen-right calf
-        searchMinX = clamp(legGapX + 1, 4, w - 5);
-        searchMaxX = clamp(
-          Math.round(bodyCxPx + bodyHalfWPx * 0.98),
-          searchMinX + 6,
-          w - 5
-        );
-        seedX = Math.round(legGapX + bodyHalfWPx * 0.45);
-        minSpanNorm = 36;
-        maxSpanNorm = Math.round(bodyHalfWNorm * 0.85);
-      } else {
-        const ratioMap: Partial<Record<CircumferenceKey, number>> = {
-          neckCm: 0.52,
-          chestCm: angle === "side" ? 1.38 : 1.24,
-          waistCm: angle === "side" ? 1.38 : 1.14,
-          abdomenCm: angle === "side" ? 1.45 : 1.18,
-          hipCm: angle === "side" ? 1.38 : 1.18,
-          thighRightCm: 1.12,
-          thighLeftCm: 1.12,
-          calfCm: 0.92,
-        };
-        const maxRatio = ratioMap[t.key] ?? 1.2;
-        const maxHalfPx = bodyHalfWPx * maxRatio;
-        searchMinX = clamp(Math.round(bodyCxPx - maxHalfPx), 4, w - 5);
-        searchMaxX = clamp(
-          Math.round(bodyCxPx + maxHalfPx),
-          searchMinX + 6,
-          w - 5
-        );
-        seedX = clamp(Math.round(bodyCxPx), searchMinX + 2, searchMaxX - 2);
-        if (t.key === "neckCm") {
-          minSpanNorm = 50;
-          maxSpanNorm = Math.round(bodyHalfWNorm * 0.98);
-        } else if (t.key === "calfCm") {
-          minSpanNorm = 44;
-          maxSpanNorm = Math.round(bodyHalfWNorm * 1.35);
-        } else if (angle === "side") {
-          minSpanNorm = Math.round(bodyHalfWNorm * 0.85);
-          maxSpanNorm = Math.round(bodyHalfWNorm * 2.55);
-        } else {
-          minSpanNorm = Math.round(bodyHalfWNorm * 1.05);
-          maxSpanNorm = Math.round(bodyHalfWNorm * 2.38);
-        }
-      }
-
-      const seg = marchRowBand(safeY, searchMinX, searchMaxX, seedX, 1);
-      if (seg) {
-        let nx1 = clamp(Math.round((seg.lx / w) * 1000), 24, 955);
-        let nx2 = clamp(Math.round(((seg.rx + 1) / w) * 1000), nx1 + 28, 976);
-        const span = nx2 - nx1;
-        const segMid = (nx1 + nx2) / 2;
-
-        const isSingleLeg =
-          angle !== "side" &&
-          (t.key === "thighRightCm" ||
-            t.key === "thighLeftCm" ||
-            t.key === "calfCm");
-        const maxCenterDrift = isSingleLeg
-          ? bodyHalfWNorm * 1.15
-          : angle === "side"
-          ? bodyHalfWNorm * 0.65
-          : bodyHalfWNorm * 0.3;
-
-        if (
-          span >= minSpanNorm &&
-          span <= maxSpanNorm &&
-          Math.abs(segMid - bodyCxNorm) <= maxCenterDrift
-        ) {
-          if (!isSingleLeg && angle !== "side") {
-            const leftArm = bodyCxNorm - nx1;
-            const rightArm = nx2 - bodyCxNorm;
-            const maxAsym = Math.min(leftArm, rightArm) * 1.2;
-            if (leftArm > maxAsym && rightArm > bodyHalfWNorm * 0.4) {
-              nx1 = clamp(Math.round(bodyCxNorm - maxAsym), 24, nx2 - 28);
-            } else if (rightArm > maxAsym && leftArm > bodyHalfWNorm * 0.4) {
-              nx2 = clamp(Math.round(bodyCxNorm + maxAsym), nx1 + 28, 976);
-            }
-          }
-          return { ...t, y: safeY, x1: nx1, x2: nx2 };
-        }
-      }
-
-      // Clean anatomically centered fallback using the detected true body axis & half-width
-      const fallbackRatio: Partial<Record<CircumferenceKey, number>> = {
-        neckCm: 0.34,
-        chestCm: angle === "side" ? 0.92 : 1.0,
-        waistCm: angle === "side" ? 0.9 : 0.88,
-        abdomenCm: angle === "side" ? 0.98 : 0.94,
-        hipCm: angle === "side" ? 0.94 : 0.98,
-        thighRightCm: angle === "side" ? 0.72 : 0.42,
-        thighLeftCm: angle === "side" ? 0.72 : 0.42,
-        calfCm: angle === "side" ? 0.48 : 0.28,
-      };
-      const halfRatio = fallbackRatio[t.key] ?? 0.9;
-      let targetMid = bodyCxNorm;
-      if (angle !== "side" && t.key === "thighRightCm") {
-        targetMid = bodyCxNorm - bodyHalfWNorm * 0.5;
-      } else if (angle !== "side" && t.key === "thighLeftCm") {
-        targetMid = bodyCxNorm + bodyHalfWNorm * 0.5;
-      } else if (angle !== "side" && t.key === "calfCm") {
-        targetMid = bodyCxNorm + bodyHalfWNorm * 0.45;
-      }
-      const targetHalf = bodyHalfWNorm * halfRatio;
-      const fx1 = clamp(Math.round(targetMid - targetHalf), 24, 945);
-      const fx2 = clamp(Math.round(targetMid + targetHalf), fx1 + 28, 976);
-      return { ...t, y: safeY, x1: fx1, x2: fx2 };
-    });
-
-    return { traces: measuredTraces, sideFacing };
-  } catch {
-    return null;
-  }
 }
 
 /**
@@ -1631,6 +1123,12 @@ interface AnnotatedProgressPhotoProps {
   usingFallbackTraces?: boolean;
   showTraces: boolean;
   idealConfig?: IdealBodyOverlayConfig;
+  edgeConfig?: EdgeDetectionConfig;
+  onDetectionMeta?: (meta: {
+    confidencePct: number;
+    snappedCount: number;
+    totalTraces: number;
+  }) => void;
   highlightedKey?: CircumferenceKey | null;
   onSelectTrace?: (key: CircumferenceKey) => void;
   onImageClick?: () => void;
@@ -1645,6 +1143,8 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
   usingFallbackTraces = false,
   showTraces,
   idealConfig,
+  edgeConfig,
+  onDetectionMeta,
   highlightedKey = null,
   onSelectTrace,
   onImageClick,
@@ -1698,18 +1198,27 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
       h: img.naturalHeight,
     });
 
-    // Always snap horizontal circumference traces directly onto the real pixel body contour of the photo
+    // Always snap horizontal circumference traces using adjustable Sobel + Gaussian edge detection
     const needsPixelMeasurement = traces.length > 0;
     const needsSideFacing = angle === "side" && !idealConfig?.sideFacing;
+    const needsEdgePreview = Boolean(edgeConfig?.showEdgeMap);
 
-    if (needsPixelMeasurement || needsSideFacing) {
-      const detected = detectHorizontalBodyFromImage(
+    if (needsPixelMeasurement || needsSideFacing || needsEdgePreview) {
+      const detected = detectHorizontalBodyWithEdges(
         img,
         traces,
         angle,
-        needsPixelMeasurement
+        needsPixelMeasurement,
+        edgeConfig
       );
       setAutoDetectedBody(detected);
+      if (detected && onDetectionMeta && needsPixelMeasurement) {
+        onDetectionMeta({
+          confidencePct: detected.edgeConfidencePct,
+          snappedCount: detected.snappedCount,
+          totalTraces: traces.length,
+        });
+      }
     } else {
       setAutoDetectedBody(null);
     }
@@ -1721,7 +1230,16 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
       syncFromImageElement(img);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [src, usingFallbackTraces, angle, traces.length]);
+  }, [
+    src,
+    usingFallbackTraces,
+    angle,
+    traces.length,
+    edgeConfig?.sensitivity,
+    edgeConfig?.smoothing,
+    edgeConfig?.marginBias,
+    edgeConfig?.showEdgeMap,
+  ]);
 
   // Snap every horizontal circumference trace directly onto the real detected body edges of the photo
   const effectiveTraces = useMemo(() => {
@@ -1817,6 +1335,15 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
             fittedBox ? "object-fill" : "object-contain"
           } ${onImageClick ? "cursor-pointer" : ""}`}
         />
+
+        {edgeConfig?.showEdgeMap && autoDetectedBody?.edgePreviewDataUrl && (
+          <img
+            src={autoDetectedBody.edgePreviewDataUrl}
+            alt=""
+            aria-hidden="true"
+            className="absolute inset-0 z-[5] w-full h-full object-fill pointer-events-none opacity-85"
+          />
+        )}
 
         {hasAnyOverlay && (
           <svg
@@ -2214,6 +1741,7 @@ export async function downloadAnnotatedPhotoPng(params: {
   traces?: CircumferenceTraceLine[];
   usingFallbackTraces?: boolean;
   idealConfig?: IdealBodyOverlayConfig;
+  edgeConfig?: EdgeDetectionConfig;
   angleLabel: string;
   weekLabel: string;
   dateLabel: string;
@@ -2254,11 +1782,12 @@ export async function downloadAnnotatedPhotoPng(params: {
   const baseTraces = params.traces || [];
   const detected =
     baseTraces.length > 0 || (angle === "side" && !params.idealConfig?.sideFacing)
-      ? detectHorizontalBodyFromImage(
+      ? detectHorizontalBodyWithEdges(
           img,
           baseTraces,
           angle,
-          baseTraces.length > 0
+          baseTraces.length > 0,
+          params.edgeConfig
         )
       : null;
 
