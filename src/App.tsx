@@ -56,6 +56,12 @@ import {
   TAB_ORDER,
   tabPanelVariants,
 } from "./utils/motion";
+import {
+  installHydrationAudioUnlocker,
+  playLoudHydrationAlertSound,
+  showUniversalHydrationNotification,
+  unlockMobileHydrationAudio,
+} from "./utils/hydrationSound";
 
 const PRIMARY_NAV_ITEMS: {
   id: TabId;
@@ -540,32 +546,14 @@ export default function App() {
     };
   }, []);
 
-  const playWaterChime = useCallback(() => {
-    try {
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext?: typeof AudioContext })
-          .webkitAudioContext;
-      if (!AudioCtx) return;
-      const ctx = new AudioCtx();
-      const now = ctx.currentTime;
-      const notes = [587.33, 880]; // D5 -> A5 gentle droplet chime
-      notes.forEach((freq, idx) => {
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = "sine";
-        osc.frequency.setValueAtTime(freq, now + idx * 0.14);
-        gain.gain.setValueAtTime(0.001, now + idx * 0.14);
-        gain.gain.exponentialRampToValueAtTime(0.11, now + idx * 0.14 + 0.03);
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.14 + 0.28);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start(now + idx * 0.14);
-        osc.stop(now + idx * 0.14 + 0.3);
-      });
-    } catch {
-      // Ignore Web Audio restriction if page has had no user gesture yet
-    }
+  // Unlock mobile audio (iOS Safari, Android Chrome, PWA) on first tap/click anywhere
+  useEffect(() => {
+    return installHydrationAudioUnlocker();
+  }, []);
+
+  const playWaterChime = useCallback(async (): Promise<boolean> => {
+    unlockMobileHydrationAudio();
+    return playLoudHydrationAlertSound();
   }, []);
 
   const triggerWaterReminderAlert = useCallback(
@@ -577,10 +565,7 @@ export default function App() {
       const nowMs = Date.now();
       updateWaterReminder({ lastRemindedAt: nowMs });
 
-      const soundPlayed = Boolean(state.waterReminder?.soundEnabled);
-      if (soundPlayed) {
-        playWaterChime();
-      }
+      const wantSound = Boolean(state.waterReminder?.soundEnabled) || isManualTest;
 
       const msg =
         remainingMl > 0
@@ -599,24 +584,29 @@ export default function App() {
         consumedMl: state.water.consumedMl,
         targetMl: metabolism.waterTargetMl,
         remainingMl,
-        soundPlayed,
+        soundPlayed: wantSound,
+        soundBlocked: false,
       });
       scheduleWaterAvatarDismiss();
 
-      if (
-        (state.waterReminder?.browserNotificationEnabled || isManualTest) &&
-        typeof window !== "undefined" &&
-        "Notification" in window &&
-        Notification.permission === "granted"
-      ) {
-        try {
-          new Notification("Lembrete de Hidratação · Personal Nutri Fit", {
-            body: `Hora de beber água! ${msg}`,
-            icon: HYDRATION_AVATAR_IMAGE_URL,
-          });
-        } catch {
-          // Ignore browser notification errors in restricted contexts
-        }
+      if (wantSound) {
+        void playWaterChime().then((played) => {
+          if (!played) {
+            setWaterAvatarAlert((prev) =>
+              prev && prev.id === nowMs
+                ? { ...prev, soundPlayed: false, soundBlocked: true }
+                : prev
+            );
+          }
+        });
+      }
+
+      if (state.waterReminder?.browserNotificationEnabled || isManualTest) {
+        void showUniversalHydrationNotification({
+          title: "Hora de beber água! · Personal Nutri Fit",
+          body: msg,
+          icon: HYDRATION_AVATAR_IMAGE_URL,
+        });
       }
     },
     [
@@ -640,14 +630,22 @@ export default function App() {
   );
 
   const handleReplayWaterAvatarSound = useCallback(() => {
-    playWaterChime();
-    setWaterAvatarAlert((prev) =>
-      prev ? { ...prev, id: Date.now(), soundPlayed: true } : prev
-    );
+    void playWaterChime().then((played) => {
+      setWaterAvatarAlert((prev) =>
+        prev
+          ? {
+              ...prev,
+              id: Date.now(),
+              soundPlayed: played,
+              soundBlocked: !played,
+            }
+          : prev
+      );
+    });
     scheduleWaterAvatarDismiss();
   }, [playWaterChime, scheduleWaterAvatarDismiss]);
 
-  // Automatic Background Water Reminder Checker (runs every 30s while logged in)
+  // Automatic Background Water Reminder Checker (runs every 30s + immediately when unlocking phone / returning to tab)
   useEffect(() => {
     if (!user || !state.profile.onboardingCompleted) return;
     const reminder = state.waterReminder;
@@ -674,9 +672,21 @@ export default function App() {
       }
     };
 
+    const handleWakeCheck = () => {
+      if (document.visibilityState === "visible") {
+        checkReminder();
+      }
+    };
+
     checkReminder();
     const id = window.setInterval(checkReminder, 30000);
-    return () => window.clearInterval(id);
+    document.addEventListener("visibilitychange", handleWakeCheck);
+    window.addEventListener("focus", checkReminder);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", handleWakeCheck);
+      window.removeEventListener("focus", checkReminder);
+    };
   }, [
     user,
     state.profile.onboardingCompleted,

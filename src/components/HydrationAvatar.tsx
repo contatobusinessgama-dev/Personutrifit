@@ -1,11 +1,11 @@
 import React, { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { Droplets, Volume2, VolumeX, X } from "lucide-react";
+import hydrationCoachAvatarImg from "../assets/images/hydration_coach_avatar_1795695957641.jpg";
 
-export const HYDRATION_AVATAR_IMAGE_URL =
-  "/src/assets/images/hydration_coach_avatar_1795695957641.jpg";
+export const HYDRATION_AVATAR_IMAGE_URL = hydrationCoachAvatarImg;
 
-export const WATER_AVATAR_AUTO_DISMISS_MS = 16000;
+export const WATER_AVATAR_AUTO_DISMISS_MS = 20000;
 
 export interface WaterReminderAvatarAlert {
   id: number;
@@ -14,6 +14,7 @@ export interface WaterReminderAvatarAlert {
   targetMl: number;
   remainingMl: number;
   soundPlayed: boolean;
+  soundBlocked?: boolean;
 }
 
 interface HydrationMascotBadgeProps {
@@ -252,8 +253,17 @@ export const WaterReminderAvatarPopup: React.FC<WaterReminderAvatarPopupProps> =
                                 className="w-0.5 bg-current rounded-full"
                               />
                             </span>
-                            Som tocado
+                            Som forte tocado
                           </span>
+                        ) : alert.soundBlocked ? (
+                          <button
+                            type="button"
+                            onClick={handleReplay}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FF6B00] hover:bg-[#F97316] text-white text-[10px] font-bold cursor-pointer"
+                          >
+                            <Volume2 className="w-3 h-3" />
+                            <span>Toque para ouvir</span>
+                          </button>
                         ) : (
                           <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-[#F1F5F9] dark:bg-[#1C1C21] text-[#64748B] dark:text-[#A1A1AA] text-[10px] font-semibold">
                             Som silenciado
