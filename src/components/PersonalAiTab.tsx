@@ -5,11 +5,11 @@ import {
   Check,
   Dumbbell,
   MessageSquare,
-  RotateCcw,
   ScanLine,
   Send,
   Sparkles,
   Square,
+  Trash2,
 } from "lucide-react";
 import {
   BiancoAppState,
@@ -68,6 +68,7 @@ interface PersonalAiTabProps {
   onSetChat: (updater: ChatMessage[] | ((prev: ChatMessage[]) => ChatMessage[])) => void;
   onPersistMessage: (msg: ChatMessage) => void;
   onClearCloudChat: () => void;
+  onDeleteMessages?: (ids: string[]) => void;
   onSavePlan: (content: string, muscleToday: string) => void;
   onNavigateTab: (tab: TabId) => void;
   onToast: (
@@ -85,6 +86,7 @@ export const PersonalAiTab: React.FC<PersonalAiTabProps> = ({
   onSetChat,
   onPersistMessage,
   onClearCloudChat,
+  onDeleteMessages,
   onSavePlan,
   onNavigateTab,
   onToast,
@@ -287,21 +289,72 @@ export const PersonalAiTab: React.FC<PersonalAiTabProps> = ({
     window.setTimeout(() => setSavedMsgId(null), 3500);
   };
 
+  const previousMessagesCount = state.personalChat.filter(
+    (m) => !m.id.startsWith("welcome")
+  ).length;
+  const hasPreviousHistory = previousMessagesCount > 0;
+
+  const createPersonalWelcomeMessage = (): ChatMessage => {
+    const firstName = getFirstName(state.profile.name);
+    return {
+      id: `welcome_${Date.now()}`,
+      role: "assistant",
+      timestamp: new Date().toISOString(),
+      content: `Conversa limpa, **${firstName}**! Já estou com seu perfil corporal, IMC e objetivo atualizados. Escolha um atalho acima ou faça uma nova pergunta sobre seu treino.`,
+    };
+  };
+
   const handleResetChat = () => {
     abortControllerRef.current?.abort();
     onClearCloudChat();
-    const firstName = getFirstName(state.profile.name);
-    onSetChat([
-      {
-        id: `welcome_${Date.now()}`,
-        role: "assistant",
-        timestamp: new Date().toISOString(),
-        content: `Conversa reiniciada, **${firstName}**! Já estou com seu perfil corporal, IMC e objetivo atualizados. Escolha um atalho abaixo ou me diga qual treino presencial vamos montar hoje.`,
-      },
-    ]);
+    onSetChat([createPersonalWelcomeMessage()]);
     setErrorMsg(null);
     setRetryInfo(null);
-    onToast("Histórico do Personal IA limpo.", "info");
+    onToast("Perguntas e respostas anteriores do Personal IA apagadas.", "info");
+  };
+
+  const handleDeleteTurn = (msgIndex: number) => {
+    const chat = state.personalChat;
+    const target = chat[msgIndex];
+    if (!target || target.id.startsWith("welcome")) return;
+
+    const idsToDelete: string[] = [target.id];
+    if (target.role === "user") {
+      const next = chat[msgIndex + 1];
+      if (
+        next &&
+        next.role === "assistant" &&
+        !next.id.startsWith("welcome") &&
+        next.id !== activeAssistantId
+      ) {
+        idsToDelete.push(next.id);
+      }
+    } else if (target.role === "assistant") {
+      const prev = chat[msgIndex - 1];
+      if (prev && prev.role === "user") {
+        idsToDelete.push(prev.id);
+      }
+    }
+
+    const idSet = new Set(idsToDelete);
+    const remaining = chat.filter((m) => !idSet.has(m.id));
+
+    if (onDeleteMessages) {
+      onDeleteMessages(idsToDelete);
+    } else {
+      onSetChat(remaining);
+    }
+
+    if (remaining.length === 0) {
+      onSetChat([createPersonalWelcomeMessage()]);
+    }
+
+    onToast(
+      idsToDelete.length > 1
+        ? "Pergunta e resposta apagadas."
+        : "Mensagem apagada.",
+      "info"
+    );
   };
 
   const handleAskAiForPosture = (prompt: string) => {
@@ -328,10 +381,10 @@ export const PersonalAiTab: React.FC<PersonalAiTabProps> = ({
           <button
             type="button"
             onClick={handleResetChat}
-            className="min-h-[40px] px-3.5 rounded-xl bg-white dark:bg-[#151518] border border-[#E2E8F0] dark:border-[#26262B] hover:border-[#CBD5E1] dark:hover:border-[#3A3A42] shadow-xs dark:shadow-none text-xs font-medium text-[#475569] dark:text-[#A1A1AA] hover:text-[#0F172A] dark:hover:text-white flex items-center gap-1.5 transition-colors cursor-pointer"
+            className="min-h-[40px] px-3.5 rounded-xl bg-white dark:bg-[#151518] border border-[#E2E8F0] dark:border-[#26262B] hover:border-red-400/70 dark:hover:border-red-500/60 shadow-xs dark:shadow-none text-xs font-semibold text-[#475569] dark:text-[#A1A1AA] hover:text-red-600 dark:hover:text-red-400 flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
           >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>Limpar chat</span>
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>Apagar conversa</span>
           </button>
         )}
       </div>
@@ -528,11 +581,32 @@ export const PersonalAiTab: React.FC<PersonalAiTabProps> = ({
         aria-label="Conversa com Personal IA"
         className="rounded-2xl bg-white dark:bg-[#151518] border border-[#E2E8F0] dark:border-[#26262B] shadow-sm dark:shadow-none flex flex-col overflow-hidden"
       >
+        {hasPreviousHistory && (
+          <div className="px-4 py-2.5 border-b border-[#E2E8F0] dark:border-[#26262B] bg-[#F8FAFC] dark:bg-[#111114] flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-medium text-[#475569] dark:text-[#A1A1AA]">
+              Histórico salvo ·{" "}
+              <strong className="font-mono tabular-nums text-[#0F172A] dark:text-white">
+                {previousMessagesCount}
+              </strong>{" "}
+              {previousMessagesCount === 1 ? "mensagem anterior" : "mensagens anteriores"}
+            </span>
+            <button
+              type="button"
+              onClick={handleResetChat}
+              className="min-h-[32px] px-2.5 rounded-lg bg-red-500/10 hover:bg-red-500/15 border border-red-500/30 text-[11px] font-bold text-red-600 dark:text-red-400 inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Apagar perguntas e respostas anteriores</span>
+            </button>
+          </div>
+        )}
+
         <div className="p-4 sm:p-5 space-y-4 max-h-[520px] overflow-y-auto">
-          {state.personalChat.map((msg) => {
+          {state.personalChat.map((msg, msgIndex) => {
             const isUser = msg.role === "user";
             const isActivePending = !isUser && msg.id === activeAssistantId;
             const isStreamingThis = isActivePending && loadingPhase === "streaming";
+            const canDelete = !isActivePending && !msg.id.startsWith("welcome");
             const canSave =
               !isUser &&
               !isActivePending &&
@@ -570,38 +644,58 @@ export const PersonalAiTab: React.FC<PersonalAiTabProps> = ({
                   )}
                 </div>
 
-                {canSave && (
-                  <div className="mt-2 flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleSaveToFicha(msg)}
-                      className={`min-h-[38px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
-                        isSaved
-                          ? "bg-emerald-600 text-white"
-                          : "bg-[#F1F5F9] dark:bg-[#1C1C21] hover:bg-[#FF6B00] border border-[#E2E8F0] dark:border-[#26262B] hover:border-[#FF6B00] text-[#0F172A] dark:text-white hover:text-white"
-                      }`}
-                    >
-                      {isSaved ? (
-                        <>
-                          <Check className="w-3.5 h-3.5" />
-                          <span>Salvo na Minha Ficha!</span>
-                        </>
-                      ) : (
-                        <>
-                          <BookmarkPlus className="w-3.5 h-3.5 text-[#FF6B00]" />
-                          <span>Salvar na Minha Ficha</span>
-                        </>
-                      )}
-                    </button>
+                {(canSave || canDelete) && (
+                  <div
+                    className={`mt-1.5 flex flex-wrap items-center gap-2 ${
+                      isUser ? "justify-end" : "justify-start"
+                    }`}
+                  >
+                    {canSave && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleSaveToFicha(msg)}
+                          className={`min-h-[34px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                            isSaved
+                              ? "bg-emerald-600 text-white"
+                              : "bg-[#F1F5F9] dark:bg-[#1C1C21] hover:bg-[#FF6B00] border border-[#E2E8F0] dark:border-[#26262B] hover:border-[#FF6B00] text-[#0F172A] dark:text-white hover:text-white"
+                          }`}
+                        >
+                          {isSaved ? (
+                            <>
+                              <Check className="w-3.5 h-3.5" />
+                              <span>Salvo na Minha Ficha!</span>
+                            </>
+                          ) : (
+                            <>
+                              <BookmarkPlus className="w-3.5 h-3.5 text-[#FF6B00]" />
+                              <span>Salvar na Minha Ficha</span>
+                            </>
+                          )}
+                        </button>
 
-                    {isSaved && (
+                        {isSaved && (
+                          <button
+                            type="button"
+                            onClick={() => onNavigateTab("treinos")}
+                            className="min-h-[34px] px-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0B0B0D] border border-[#FF6B00]/50 text-xs font-semibold text-[#FF6B00] hover:text-[#EA580C] dark:hover:text-orange-300 flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Dumbbell className="w-3.5 h-3.5" />
+                            <span>Abrir em Treinos</span>
+                          </button>
+                        )}
+                      </>
+                    )}
+
+                    {canDelete && (
                       <button
                         type="button"
-                        onClick={() => onNavigateTab("treinos")}
-                        className="min-h-[38px] px-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0B0B0D] border border-[#FF6B00]/50 text-xs font-semibold text-[#FF6B00] hover:text-[#EA580C] dark:hover:text-orange-300 flex items-center gap-1.5 cursor-pointer"
+                        onClick={() => handleDeleteTurn(msgIndex)}
+                        title="Apagar esta pergunta e resposta"
+                        className="min-h-[30px] px-2.5 rounded-lg text-[11px] font-medium text-[#64748B] dark:text-[#A1A1AA] hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
                       >
-                        <Dumbbell className="w-3.5 h-3.5" />
-                        <span>Abrir em Treinos</span>
+                        <Trash2 className="w-3 h-3" />
+                        <span>Apagar</span>
                       </button>
                     )}
                   </div>

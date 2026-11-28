@@ -31,6 +31,7 @@ import {
   createCloudChatMessage,
   createCloudMeasurement,
   createCloudWorkoutSession,
+  deleteCloudChatMessagesByIds,
   deleteCloudMeasurement,
   deleteCloudWorkoutPlan,
   deleteCloudWorkoutSession,
@@ -44,6 +45,7 @@ import {
   saveCloudWorkoutPlan,
   subscribeCloudLiveCoreState,
   subscribeCloudUserAccess,
+  updateCloudMeasurement,
   updateCloudUserProfile,
   upsertCloudExerciseLoad,
   upsertDailyWaterLog,
@@ -2061,16 +2063,77 @@ export function useBiancoState(
     [scheduleProfileAndNutritionSync]
   );
 
-  const deleteMeasurement = useCallback((id: string) => {
-    const uid = auth.currentUser?.uid;
-    if (uid && cloudReadyRef.current) {
-      void deleteCloudMeasurement(uid, id).catch(() => {});
-    }
-    setState((prev) => ({
-      ...prev,
-      measurements: prev.measurements.filter((m) => m.id !== id),
-    }));
-  }, []);
+  const updateMeasurement = useCallback(
+    (entry: BodyMeasurement) => {
+      const uid = auth.currentUser?.uid;
+      if (uid && cloudReadyRef.current) {
+        void updateCloudMeasurement(uid, entry).catch(() => {});
+      }
+
+      setState((prev) => {
+        const exists = prev.measurements.some((m) => m.id === entry.id);
+        const updated = (
+          exists
+            ? prev.measurements.map((m) => (m.id === entry.id ? entry : m))
+            : [...prev.measurements, entry]
+        ).sort((a, b) => a.date.localeCompare(b.date));
+
+        const latest = updated[updated.length - 1];
+        const shouldSyncProfileWeight =
+          latest && latest.weightKg !== prev.profile.weightKg;
+        const nextProfile = shouldSyncProfileWeight
+          ? { ...prev.profile, weightKg: latest.weightKg }
+          : prev.profile;
+
+        if (shouldSyncProfileWeight) {
+          scheduleProfileAndNutritionSync(
+            nextProfile,
+            prev.goals,
+            prev.activeComboId
+          );
+        }
+
+        return {
+          ...prev,
+          measurements: updated,
+          profile: nextProfile,
+        };
+      });
+    },
+    [scheduleProfileAndNutritionSync]
+  );
+
+  const deleteMeasurement = useCallback(
+    (id: string) => {
+      const uid = auth.currentUser?.uid;
+      if (uid && cloudReadyRef.current) {
+        void deleteCloudMeasurement(uid, id).catch(() => {});
+      }
+      setState((prev) => {
+        const remaining = prev.measurements
+          .filter((m) => m.id !== id)
+          .sort((a, b) => a.date.localeCompare(b.date));
+        const latest = remaining[remaining.length - 1];
+        const nextProfile =
+          latest && latest.weightKg !== prev.profile.weightKg
+            ? { ...prev.profile, weightKg: latest.weightKg }
+            : prev.profile;
+        if (nextProfile !== prev.profile) {
+          scheduleProfileAndNutritionSync(
+            nextProfile,
+            prev.goals,
+            prev.activeComboId
+          );
+        }
+        return {
+          ...prev,
+          measurements: remaining,
+          profile: nextProfile,
+        };
+      });
+    },
+    [scheduleProfileAndNutritionSync]
+  );
 
   const persistChatMessage = useCallback(
     (agentType: "personal" | "nutri", msg: ChatMessage) => {
@@ -2092,6 +2155,29 @@ export function useBiancoState(
       });
     }
   }, []);
+
+  const deleteChatMessages = useCallback(
+    (agentType: "personal" | "nutri", ids: string[]) => {
+      if (ids.length === 0) return;
+      const idSet = new Set(ids);
+      setState((prev) => ({
+        ...prev,
+        ...(agentType === "personal"
+          ? { personalChat: prev.personalChat.filter((m) => !idSet.has(m.id)) }
+          : { nutriChat: prev.nutriChat.filter((m) => !idSet.has(m.id)) }),
+      }));
+      const uid = auth.currentUser?.uid;
+      if (uid && cloudReadyRef.current) {
+        void deleteCloudChatMessagesByIds(uid, ids).catch((err) => {
+          console.warn(
+            `[Bianco Fit Chat Sync] Falha ao apagar mensagens (${agentType}):`,
+            err
+          );
+        });
+      }
+    },
+    []
+  );
 
   const setPersonalChat = useCallback(
     (updater: ChatMessage[] | ((prev: ChatMessage[]) => ChatMessage[])) => {
@@ -2189,11 +2275,13 @@ export function useBiancoState(
     saveAiPlan,
     clearSavedPlan,
     addMeasurement,
+    updateMeasurement,
     deleteMeasurement,
     setPersonalChat,
     setNutriChat,
     persistChatMessage,
     clearCloudChat,
+    deleteChatMessages,
     exportDataJson,
     resetAllData,
   };

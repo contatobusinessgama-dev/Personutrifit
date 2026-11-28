@@ -274,6 +274,7 @@ interface NutriAiTabProps {
   onSetChat: (updater: ChatMessage[] | ((prev: ChatMessage[]) => ChatMessage[])) => void;
   onPersistMessage: (msg: ChatMessage) => void;
   onClearCloudChat: () => void;
+  onDeleteMessages?: (ids: string[]) => void;
   onToast: (
     message: string,
     tone?: "success" | "info" | "warning",
@@ -289,6 +290,7 @@ export const NutriAiTab: React.FC<NutriAiTabProps> = ({
   onSetChat,
   onPersistMessage,
   onClearCloudChat,
+  onDeleteMessages,
   onToast,
 }) => {
   const [activeSubSection, setActiveSubSection] = useState<NutriSubSection>("chat");
@@ -729,21 +731,72 @@ export const NutriAiTab: React.FC<NutriAiTabProps> = ({
     }
   };
 
+  const previousMessagesCount = state.nutriChat.filter(
+    (m) => !m.id.startsWith("welcome")
+  ).length;
+  const hasPreviousHistory = previousMessagesCount > 0;
+
+  const createNutriWelcomeMessage = (): ChatMessage => {
+    const firstName = getFirstName(state.profile.name);
+    return {
+      id: `welcome_nutri_${Date.now()}`,
+      role: "assistant",
+      timestamp: new Date().toISOString(),
+      content: `Conversa limpa, **${firstName}**! Seus cálculos de IMC, TMB, GET, meta calórica, macros e medidas atualizadas já estão no meu contexto. Como posso ajudar sua alimentação hoje?`,
+    };
+  };
+
   const handleResetChat = () => {
     abortControllerRef.current?.abort();
     onClearCloudChat();
-    const firstName = getFirstName(state.profile.name);
-    onSetChat([
-      {
-        id: `welcome_nutri_${Date.now()}`,
-        role: "assistant",
-        timestamp: new Date().toISOString(),
-        content: `Conversa reiniciada, **${firstName}**! Seus cálculos de IMC, TMB, GET, meta calórica, macros e medidas atualizadas já estão no meu contexto. Como posso ajudar sua alimentação hoje?`,
-      },
-    ]);
+    onSetChat([createNutriWelcomeMessage()]);
     setErrorMsg(null);
     setRetryInfo(null);
-    onToast("Histórico da Nutricionista IA limpo.", "info");
+    onToast("Perguntas e respostas anteriores da Nutricionista IA apagadas.", "info");
+  };
+
+  const handleDeleteTurn = (msgIndex: number) => {
+    const chat = state.nutriChat;
+    const target = chat[msgIndex];
+    if (!target || target.id.startsWith("welcome")) return;
+
+    const idsToDelete: string[] = [target.id];
+    if (target.role === "user") {
+      const next = chat[msgIndex + 1];
+      if (
+        next &&
+        next.role === "assistant" &&
+        !next.id.startsWith("welcome") &&
+        next.id !== activeAssistantId
+      ) {
+        idsToDelete.push(next.id);
+      }
+    } else if (target.role === "assistant") {
+      const prev = chat[msgIndex - 1];
+      if (prev && prev.role === "user") {
+        idsToDelete.push(prev.id);
+      }
+    }
+
+    const idSet = new Set(idsToDelete);
+    const remaining = chat.filter((m) => !idSet.has(m.id));
+
+    if (onDeleteMessages) {
+      onDeleteMessages(idsToDelete);
+    } else {
+      onSetChat(remaining);
+    }
+
+    if (remaining.length === 0) {
+      onSetChat([createNutriWelcomeMessage()]);
+    }
+
+    onToast(
+      idsToDelete.length > 1
+        ? "Pergunta e resposta apagadas."
+        : "Mensagem apagada.",
+      "info"
+    );
   };
 
   const handleSetItemStatus = (itemId: string, status: ShoppingItemStatus) => {
@@ -856,10 +909,10 @@ export const NutriAiTab: React.FC<NutriAiTabProps> = ({
             <button
               type="button"
               onClick={handleResetChat}
-              className="min-h-[40px] px-3.5 rounded-xl bg-white dark:bg-[#151518] border border-[#E2E8F0] dark:border-[#26262B] hover:border-[#CBD5E1] dark:hover:border-[#3A3A42] shadow-sm dark:shadow-none text-xs font-medium text-[#475569] dark:text-[#A1A1AA] hover:text-[#0F172A] dark:hover:text-white flex items-center gap-1.5 transition-colors cursor-pointer"
+              className="min-h-[40px] px-3.5 rounded-xl bg-white dark:bg-[#151518] border border-[#E2E8F0] dark:border-[#26262B] hover:border-red-400/70 dark:hover:border-red-500/60 shadow-sm dark:shadow-none text-xs font-semibold text-[#475569] dark:text-[#A1A1AA] hover:text-red-600 dark:hover:text-red-400 flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Limpar chat</span>
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Apagar conversa</span>
             </button>
           )}
         </div>
@@ -1569,11 +1622,34 @@ export const NutriAiTab: React.FC<NutriAiTabProps> = ({
             aria-label="Chat Nutricionista IA"
             className="rounded-2xl bg-white dark:bg-[#151518] border border-[#E2E8F0] dark:border-[#26262B] shadow-sm dark:shadow-none flex flex-col overflow-hidden"
           >
+            {hasPreviousHistory && (
+              <div className="px-4 py-2.5 border-b border-[#E2E8F0] dark:border-[#26262B] bg-[#F8FAFC] dark:bg-[#111114] flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-[#475569] dark:text-[#A1A1AA]">
+                  Histórico salvo ·{" "}
+                  <strong className="font-mono tabular-nums text-[#0F172A] dark:text-white">
+                    {previousMessagesCount}
+                  </strong>{" "}
+                  {previousMessagesCount === 1
+                    ? "mensagem anterior"
+                    : "mensagens anteriores"}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleResetChat}
+                  className="min-h-[32px] px-2.5 rounded-lg bg-red-500/10 hover:bg-red-500/15 border border-red-500/30 text-[11px] font-bold text-red-600 dark:text-red-400 inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Apagar perguntas e respostas anteriores</span>
+                </button>
+              </div>
+            )}
+
             <div className="p-4 sm:p-5 space-y-4 max-h-[500px] overflow-y-auto">
-              {state.nutriChat.map((msg) => {
+              {state.nutriChat.map((msg, msgIndex) => {
                 const isUser = msg.role === "user";
                 const isActivePending = !isUser && msg.id === activeAssistantId;
                 const isStreamingThis = isActivePending && loadingPhase === "streaming";
+                const canDelete = !isActivePending && !msg.id.startsWith("welcome");
                 const canExtractShopping =
                   !isUser && !isActivePending && isDietRecommendationMessage(msg);
                 const isSyncedToThis =
@@ -1647,6 +1723,24 @@ export const NutriAiTab: React.FC<NutriAiTabProps> = ({
                         />
                       )}
                     </div>
+
+                    {canDelete && (
+                      <div
+                        className={`mt-1 flex items-center ${
+                          isUser ? "justify-end" : "justify-start"
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteTurn(msgIndex)}
+                          title="Apagar esta pergunta e resposta"
+                          className="min-h-[28px] px-2 rounded-lg text-[11px] font-medium text-[#64748B] dark:text-[#A1A1AA] hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>Apagar</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 );
               })}

@@ -13,6 +13,7 @@ import {
   Eye,
   EyeOff,
   ImagePlus,
+  Pencil,
   Plus,
   RefreshCw,
   Ruler,
@@ -102,6 +103,22 @@ const CIRCUMFERENCE_FIELDS: CircumferenceField[] = [
   { key: "armLeftCm", label: "Braço Esquerdo", shortLabel: "Braço E" },
   { key: "neckCm", label: "Pescoço", shortLabel: "Pescoço" },
 ];
+
+const CIRCUMFERENCE_LIMITS: Record<
+  CircumferenceKey,
+  { min: number; max: number }
+> = {
+  neckCm: { min: 15, max: 80 },
+  chestCm: { min: 45, max: 220 },
+  waistCm: { min: 30, max: 250 },
+  abdomenCm: { min: 30, max: 250 },
+  hipCm: { min: 45, max: 250 },
+  armRightCm: { min: 10, max: 100 },
+  armLeftCm: { min: 10, max: 100 },
+  thighRightCm: { min: 20, max: 150 },
+  thighLeftCm: { min: 20, max: 150 },
+  calfCm: { min: 15, max: 90 },
+};
 
 const TRACE_LEGEND = [
   { label: "Barriga / Cintura", color: "#FF6B00" },
@@ -199,6 +216,24 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
     null
   );
   const [isDownloadingPng, setIsDownloadingPng] = useState(false);
+
+  // Inline editing state for the 10 body circumferences
+  const [isEditingAiMeasures, setIsEditingAiMeasures] = useState(false);
+  const [aiMeasureDraft, setAiMeasureDraft] = useState<
+    Record<CircumferenceKey, string>
+  >({
+    neckCm: "",
+    chestCm: "",
+    waistCm: "",
+    abdomenCm: "",
+    hipCm: "",
+    armRightCm: "",
+    armLeftCm: "",
+    thighRightCm: "",
+    thighLeftCm: "",
+    calfCm: "",
+  });
+  const [aiMeasureError, setAiMeasureError] = useState<string | null>(null);
 
   // Lightbox modal state
   const [lightboxAngle, setLightboxAngle] = useState<PhotoAngle | null>(null);
@@ -332,6 +367,12 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authUid]);
+
+  // Reset inline measurement edit state when switching weeks
+  useEffect(() => {
+    setIsEditingAiMeasures(false);
+    setAiMeasureError(null);
+  }, [selectedId]);
 
   // Cleanup debounce timer on unmount
   useEffect(() => {
@@ -900,6 +941,125 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
       `Todas as 10 medidas de ${formatDateBr(
         activeRecord.date
       )} foram salvas no Histórico de Evolução!`,
+      "success"
+    );
+  };
+
+  const handleStartEditAiMeasures = () => {
+    if (!activeRecord?.aiMeasurements) return;
+    const current = activeRecord.aiMeasurements;
+    setAiMeasureDraft({
+      neckCm: String(current.neckCm),
+      chestCm: String(current.chestCm),
+      waistCm: String(current.waistCm),
+      abdomenCm: String(current.abdomenCm),
+      hipCm: String(current.hipCm),
+      armRightCm: String(current.armRightCm),
+      armLeftCm: String(current.armLeftCm),
+      thighRightCm: String(current.thighRightCm),
+      thighLeftCm: String(current.thighLeftCm),
+      calfCm: String(current.calfCm),
+    });
+    setAiMeasureError(null);
+    setIsEditingAiMeasures(true);
+  };
+
+  const handleCancelEditAiMeasures = () => {
+    setIsEditingAiMeasures(false);
+    setAiMeasureError(null);
+  };
+
+  const handleSaveEditedAiMeasures = async () => {
+    if (!activeRecord?.aiMeasurements) return;
+    const current = activeRecord.aiMeasurements;
+    const parsed = {} as Record<CircumferenceKey, number>;
+
+    for (const field of CIRCUMFERENCE_FIELDS) {
+      const raw = aiMeasureDraft[field.key].replace(",", ".").trim();
+      const val = parseFloat(raw);
+      const { min, max } = CIRCUMFERENCE_LIMITS[field.key];
+      if (!Number.isFinite(val) || val < min || val > max) {
+        setAiMeasureError(
+          `Valor inválido para ${field.label}: informe entre ${min} e ${max} cm.`
+        );
+        return;
+      }
+      parsed[field.key] = Number(val.toFixed(1));
+    }
+
+    const waistToHipRatio =
+      parsed.hipCm > 0
+        ? Number((parsed.waistCm / parsed.hipCm).toFixed(2))
+        : current.waistToHipRatio;
+    const waistToHeightRatio =
+      profile.heightCm > 0
+        ? Number((parsed.waistCm / profile.heightCm).toFixed(2))
+        : current.waistToHeightRatio;
+    const waistToHeightStatus:
+      | "Excelente"
+      | "Saudável"
+      | "Atenção"
+      | undefined =
+      typeof waistToHeightRatio === "number"
+        ? waistToHeightRatio < 0.48
+          ? "Excelente"
+          : waistToHeightRatio <= 0.53
+          ? "Saudável"
+          : "Atenção"
+        : current.waistToHeightStatus;
+
+    const armSymmetryDiffCm = Number(
+      Math.abs(parsed.armRightCm - parsed.armLeftCm).toFixed(1)
+    );
+    const thighSymmetryDiffCm = Number(
+      Math.abs(parsed.thighRightCm - parsed.thighLeftCm).toFixed(1)
+    );
+
+    const syncTraceList = (traces?: CircumferenceTraceLine[]) =>
+      traces?.map((trace) => ({
+        ...trace,
+        cm: parsed[trace.key] ?? trace.cm,
+      }));
+
+    const updatedOverlays = current.overlays
+      ? {
+          ...(current.overlays.front
+            ? { front: syncTraceList(current.overlays.front) }
+            : {}),
+          ...(current.overlays.side
+            ? { side: syncTraceList(current.overlays.side) }
+            : {}),
+          ...(current.overlays.back
+            ? { back: syncTraceList(current.overlays.back) }
+            : {}),
+        }
+      : undefined;
+
+    const updatedEstimate: AiBodyMeasurementsEstimate = {
+      ...current,
+      ...parsed,
+      waistToHipRatio,
+      waistToHeightRatio,
+      waistToHeightStatus,
+      armSymmetryDiffCm,
+      thighSymmetryDiffCm,
+      overlays: updatedOverlays,
+      savedToEvolutionDate: undefined,
+    };
+
+    const updatedRecord: WeeklyPhotoRecord = {
+      ...activeRecord,
+      aiMeasurements: updatedEstimate,
+      updatedAt: new Date().toISOString(),
+    };
+
+    await persistUpdatedRecord(updatedRecord);
+    setIsEditingAiMeasures(false);
+    setAiMeasureError(null);
+    onToast(
+      `Medidas de ${formatDateBr(
+        activeRecord.date
+      )} atualizadas nos traços das fotos! Clique em "Salvar medidas na Evolução" se desejar enviar para os gráficos.`,
       "success"
     );
   };
@@ -1962,32 +2122,65 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                   )}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => void handleSaveAiMeasurementsToEvolution()}
-                  className={`min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    est.savedToEvolutionDate === activeRecord.date
-                      ? "bg-emerald-600 hover:bg-emerald-500 text-white"
-                      : "bg-[#FF6B00] hover:bg-[#F97316] text-white shadow-sm shadow-[#FF6B00]/20"
-                  }`}
-                >
-                  {est.savedToEvolutionDate === activeRecord.date ? (
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {isEditingAiMeasures ? (
                     <>
-                      <CheckCircle2 className="w-4 h-4" />
-                      <span>
-                        Salvo no Histórico ({formatShortDateBr(activeRecord.date)})
-                      </span>
+                      <button
+                        type="button"
+                        onClick={handleCancelEditAiMeasures}
+                        className="min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold border border-[#E2E8F0] dark:border-[#26262B] bg-[#F8FAFC] dark:bg-[#0B0B0D] hover:border-[#94A3B8] text-[#475569] dark:text-[#D4D4D8] flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        <span>Cancelar</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveEditedAiMeasures()}
+                        className="min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shadow-sm shadow-emerald-600/20 cursor-pointer"
+                      >
+                        <Check className="w-4 h-4" />
+                        <span>Salvar alterações</span>
+                      </button>
                     </>
                   ) : (
                     <>
-                      <Save className="w-4 h-4" />
-                      <span>
-                        Salvar medidas na Evolução (
-                        {formatShortDateBr(activeRecord.date)})
-                      </span>
+                      <button
+                        type="button"
+                        onClick={handleStartEditAiMeasures}
+                        className="min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold border border-[#E2E8F0] dark:border-[#26262B] bg-[#F8FAFC] dark:bg-[#0B0B0D] hover:border-[#FF6B00] hover:text-[#FF6B00] text-[#0F172A] dark:text-white flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>Editar medidas</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveAiMeasurementsToEvolution()}
+                        className={`min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          est.savedToEvolutionDate === activeRecord.date
+                            ? "bg-emerald-600 hover:bg-emerald-500 text-white"
+                            : "bg-[#FF6B00] hover:bg-[#F97316] text-white shadow-sm shadow-[#FF6B00]/20"
+                        }`}
+                      >
+                        {est.savedToEvolutionDate === activeRecord.date ? (
+                          <>
+                            <CheckCircle2 className="w-4 h-4" />
+                            <span>
+                              Salvo no Histórico ({formatShortDateBr(activeRecord.date)})
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <Save className="w-4 h-4" />
+                            <span>
+                              Salvar medidas na Evolução (
+                              {formatShortDateBr(activeRecord.date)})
+                            </span>
+                          </>
+                        )}
+                      </button>
                     </>
                   )}
-                </button>
+                </div>
               </div>
 
               {/* Body Composition, Health Ratios & Bilateral Symmetry Strip */}
@@ -2086,6 +2279,16 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                 </div>
               )}
 
+              {aiMeasureError && (
+                <div
+                  role="alert"
+                  className="rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/60 px-3.5 py-2.5 text-xs font-medium text-rose-700 dark:text-rose-300 flex items-center gap-2"
+                >
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{aiMeasureError}</span>
+                </div>
+              )}
+
               {/* Interactive 10-Point Circumferences Grid linked to photo traces */}
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-px rounded-xl overflow-hidden bg-[#E2E8F0] dark:bg-[#26262B] border border-[#E2E8F0] dark:border-[#26262B]">
                 {CIRCUMFERENCE_FIELDS.map((field) => {
@@ -2105,6 +2308,49 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                       : false;
                   const color = getCircumferenceColor(field.key);
                   const isHighlighted = highlightedKey === field.key;
+                  const limits = CIRCUMFERENCE_LIMITS[field.key];
+
+                  if (isEditingAiMeasures) {
+                    return (
+                      <div
+                        key={field.key}
+                        className="px-3.5 py-3 flex flex-col justify-between gap-1.5 bg-white dark:bg-[#111114] relative"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="absolute left-0 top-0 bottom-0 w-[3px]"
+                          style={{ backgroundColor: color }}
+                        />
+                        <label
+                          htmlFor={`ai-edit-${field.key}`}
+                          className="text-[11px] font-semibold text-[#475569] dark:text-[#A1A1AA]"
+                        >
+                          {field.label}
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            id={`ai-edit-${field.key}`}
+                            type="number"
+                            step="0.5"
+                            min={limits.min}
+                            max={limits.max}
+                            value={aiMeasureDraft[field.key]}
+                            onChange={(e) => {
+                              setAiMeasureError(null);
+                              setAiMeasureDraft((prev) => ({
+                                ...prev,
+                                [field.key]: e.target.value,
+                              }));
+                            }}
+                            className="w-full min-h-[38px] rounded-lg bg-[#F8FAFC] dark:bg-[#0B0B0D] border border-[#CBD5E1] dark:border-[#2E2E35] focus:border-[#FF6B00] focus:outline-none px-2.5 font-mono text-sm font-bold tabular-nums text-[#0F172A] dark:text-white"
+                          />
+                          <span className="text-[11px] font-medium text-[#64748B] dark:text-[#A1A1AA] shrink-0">
+                            cm
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  }
 
                   return (
                     <button

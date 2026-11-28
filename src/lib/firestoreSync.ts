@@ -897,17 +897,16 @@ export async function upsertCloudExerciseLoad(
   }
 }
 
-export async function createCloudMeasurement(
+function buildMeasurementPayload(
   uid: string,
-  entry: BodyMeasurement
-): Promise<void> {
-  const safeId = sanitizeId(entry.id, "meas");
-  const docPath = `users/${uid}/bodyMeasurements/${safeId}`;
+  entry: BodyMeasurement,
+  createdAtValue: unknown
+): Record<string, unknown> {
   const payload: Record<string, unknown> = {
     userId: uid,
     weightKg: clampNum(entry.weightKg, 30, 300),
     measuredAt: sanitizeDateIso(entry.date),
-    createdAt: serverTimestamp(),
+    createdAt: createdAtValue,
   };
 
   if (entry.neckCm !== undefined) payload.neckCm = clampNum(entry.neckCm, 20, 80);
@@ -923,10 +922,51 @@ export async function createCloudMeasurement(
   if (entry.armCm !== undefined) payload.armCm = clampNum(entry.armCm, 10, 100);
   if (entry.thighCm !== undefined) payload.thighCm = clampNum(entry.thighCm, 20, 150);
 
+  return payload;
+}
+
+export async function createCloudMeasurement(
+  uid: string,
+  entry: BodyMeasurement
+): Promise<void> {
+  const safeId = sanitizeId(entry.id, "meas");
+  const docPath = `users/${uid}/bodyMeasurements/${safeId}`;
+  const payload = buildMeasurementPayload(uid, entry, serverTimestamp());
+
   try {
     await setDoc(doc(db, "users", uid, "bodyMeasurements", safeId), payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, docPath);
+  }
+}
+
+export async function updateCloudMeasurement(
+  uid: string,
+  entry: BodyMeasurement
+): Promise<void> {
+  const safeId = sanitizeId(entry.id, "meas");
+  const docPath = `users/${uid}/bodyMeasurements/${safeId}`;
+  const docRef = doc(db, "users", uid, "bodyMeasurements", safeId);
+
+  let isUpdate = false;
+  try {
+    const existingSnap = await getDoc(docRef);
+    const existingCreatedAt = existingSnap.exists()
+      ? existingSnap.data()?.createdAt
+      : undefined;
+    isUpdate = existingSnap.exists() && Boolean(existingCreatedAt);
+    const payload = buildMeasurementPayload(
+      uid,
+      entry,
+      isUpdate ? existingCreatedAt : serverTimestamp()
+    );
+    await setDoc(docRef, payload);
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      isUpdate ? OperationType.UPDATE : OperationType.CREATE,
+      docPath
+    );
   }
 }
 
@@ -974,14 +1014,45 @@ export async function clearCloudChatMessages(
   try {
     const q = query(
       collection(db, "users", uid, "aiChatMessages"),
-      where("userId", "==", uid),
-      where("agentType", "==", agentType)
+      where("userId", "==", uid)
     );
     const snap = await getDocs(q);
     if (snap.empty) return;
-    const batch = writeBatch(db);
-    snap.docs.forEach((d) => batch.delete(d.ref));
-    await batch.commit();
+    const targets = snap.docs.filter((d) => d.data()?.agentType === agentType);
+    if (targets.length === 0) return;
+
+    for (let i = 0; i < targets.length; i += 400) {
+      const batch = writeBatch(db);
+      targets.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, colPath);
+  }
+}
+
+export async function deleteCloudChatMessagesByIds(
+  uid: string,
+  messageIds: string[]
+): Promise<void> {
+  const colPath = `users/${uid}/aiChatMessages`;
+  const cleanIds = Array.from(
+    new Set(
+      messageIds
+        .filter((id) => typeof id === "string" && id.trim() && !id.startsWith("welcome"))
+        .map((id) => sanitizeId(id, "msg"))
+    )
+  );
+  if (cleanIds.length === 0) return;
+
+  try {
+    for (let i = 0; i < cleanIds.length; i += 400) {
+      const batch = writeBatch(db);
+      cleanIds.slice(i, i + 400).forEach((safeId) => {
+        batch.delete(doc(db, "users", uid, "aiChatMessages", safeId));
+      });
+      await batch.commit();
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, colPath);
   }

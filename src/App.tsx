@@ -507,11 +507,13 @@ export default function App() {
     saveAiPlan,
     clearSavedPlan,
     addMeasurement,
+    updateMeasurement,
     deleteMeasurement,
     setPersonalChat,
     setNutriChat,
     persistChatMessage,
     clearCloudChat,
+    deleteChatMessages,
     exportDataJson,
     resetAllData,
   } = useBiancoState(handleAchievementUnlocked);
@@ -1355,6 +1357,7 @@ export default function App() {
                     onSetChat={setPersonalChat}
                     onPersistMessage={(msg) => persistChatMessage("personal", msg)}
                     onClearCloudChat={() => clearCloudChat("personal")}
+                    onDeleteMessages={(ids) => deleteChatMessages("personal", ids)}
                     onSavePlan={saveAiPlan}
                     onNavigateTab={handleNavigateTab}
                     onToast={addToast}
@@ -1370,6 +1373,7 @@ export default function App() {
                     onSetChat={setNutriChat}
                     onPersistMessage={(msg) => persistChatMessage("nutri", msg)}
                     onClearCloudChat={() => clearCloudChat("nutri")}
+                    onDeleteMessages={(ids) => deleteChatMessages("nutri", ids)}
                     onToast={addToast}
                   />
                 )}
@@ -1378,6 +1382,7 @@ export default function App() {
                   <EvolutionTab
                     state={state}
                     onAddMeasurement={addMeasurement}
+                    onUpdateMeasurement={updateMeasurement}
                     onDeleteMeasurement={deleteMeasurement}
                     onDeleteWorkoutSession={deleteWorkoutSession}
                     onUpdateProfile={updateProfile}

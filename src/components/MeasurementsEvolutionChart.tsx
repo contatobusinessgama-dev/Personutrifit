@@ -2,17 +2,7 @@ import React, { useEffect, useId, useMemo, useState } from "react";
 import {
   Area,
   AreaChart,
-  Bar,
-  BarChart,
   CartesianGrid,
-  Legend,
-  Line,
-  LineChart,
-  PolarAngleAxis,
-  PolarGrid,
-  PolarRadiusAxis,
-  Radar,
-  RadarChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -21,7 +11,7 @@ import {
 import { ArrowRight, Ruler } from "lucide-react";
 import { BodyMeasurement } from "../types";
 import { useTheme } from "./ErrorBoundary";
-import { ChartTypeSelector } from "./ChartTypeSelector";
+import { ExecutiveChartTooltip } from "./ExecutiveChartTooltip";
 
 type MeasurementSeriesKey =
   | "abdomen"
@@ -33,7 +23,6 @@ type MeasurementSeriesKey =
   | "calf"
   | "neck";
 
-type MeasurementChartType = "line" | "area" | "bar" | "radar";
 type MeasurementPeriod = "30d" | "90d" | "all";
 
 interface SeriesDefinition {
@@ -58,7 +47,7 @@ const SERIES_DEFS: SeriesDefinition[] = [
     key: "waist",
     label: "Cintura",
     shortLabel: "Cintura",
-    color: "#F97316",
+    color: "#F59E0B",
     preferLower: true,
     extract: (m) => m.waistCm,
   },
@@ -106,13 +95,6 @@ const SERIES_DEFS: SeriesDefinition[] = [
   },
 ];
 
-const CHART_TYPE_OPTIONS: { id: MeasurementChartType; label: string }[] = [
-  { id: "line", label: "Linha" },
-  { id: "area", label: "Área" },
-  { id: "bar", label: "Barras" },
-  { id: "radar", label: "Radar" },
-];
-
 interface MeasurementsEvolutionChartProps {
   measurements: BodyMeasurement[];
   onActionClick?: () => void;
@@ -146,7 +128,6 @@ export const MeasurementsEvolutionChart: React.FC<
 > = ({ measurements, onActionClick, actionLabel, className = "" }) => {
   const { isDark } = useTheme();
   const uid = useId().replace(/:/g, "");
-  const [chartType, setChartType] = useState<MeasurementChartType>("line");
   const [period, setPeriod] = useState<MeasurementPeriod>("all");
   const [selectedKeys, setSelectedKeys] = useState<MeasurementSeriesKey[]>([
     "abdomen",
@@ -158,28 +139,15 @@ export const MeasurementsEvolutionChart: React.FC<
 
   const chartColors = useMemo(
     () => ({
-      gridStroke: isDark ? "#26262B" : "#E2E8F0",
-      axisStroke: isDark ? "#71717A" : "#94A3B8",
-      tickFill: isDark ? "#A1A1AA" : "#475569",
-      strongTickFill: isDark ? "#D4D4D8" : "#334155",
-      dotStroke: isDark ? "#0B0B0D" : "#FFFFFF",
-      tooltipStyle: {
-        backgroundColor: isDark ? "#0B0B0D" : "#FFFFFF",
-        border: isDark ? "1px solid #26262B" : "1px solid #E2E8F0",
-        borderRadius: "12px",
-        fontSize: "12px",
-        color: isDark ? "#FFFFFF" : "#0F172A",
-        boxShadow: isDark ? undefined : "0 8px 24px rgba(15, 23, 42, 0.08)",
-      },
-      tooltipLabelStyle: {
-        color: isDark ? "#A1A1AA" : "#475569",
-        marginBottom: "4px",
-      },
+      gridStroke: isDark ? "#23232A" : "#E2E8F0",
+      axisStroke: isDark ? "#52525B" : "#CBD5E1",
+      tickFill: isDark ? "#A1A1AA" : "#64748B",
+      dotStroke: isDark ? "#151518" : "#FFFFFF",
+      cursorStroke: isDark ? "#3F3F46" : "#CBD5E1",
     }),
     [isDark]
   );
 
-  // Only rows that contain at least one circumference measurement
   const rowsWithCircumferences = useMemo(() => {
     const sorted = [...measurements].sort((a, b) => a.date.localeCompare(b.date));
     return sorted.filter((m) =>
@@ -190,7 +158,6 @@ export const MeasurementsEvolutionChart: React.FC<
     );
   }, [measurements]);
 
-  // Which body parts actually have at least 1 measurement
   const availableKeys = useMemo<MeasurementSeriesKey[]>(() => {
     return SERIES_DEFS.filter((s) =>
       rowsWithCircumferences.some((m) => {
@@ -200,10 +167,9 @@ export const MeasurementsEvolutionChart: React.FC<
     ).map((s) => s.key);
   }, [rowsWithCircumferences]);
 
-  // Auto-select available series until user clicks custom toggles
   useEffect(() => {
     if (userCustomizedKeys || availableKeys.length === 0) return;
-    setSelectedKeys(availableKeys.slice(0, 5));
+    setSelectedKeys(availableKeys.slice(0, 4));
   }, [availableKeys, userCustomizedKeys]);
 
   const activeSeries = useMemo(() => {
@@ -237,7 +203,6 @@ export const MeasurementsEvolutionChart: React.FC<
     });
   }, [filteredRows]);
 
-  // Summary deltas (first vs latest in filtered period) for every available series
   const seriesStats = useMemo(() => {
     return activeSeries.map((s) => {
       const vals = filteredRows
@@ -264,25 +229,6 @@ export const MeasurementsEvolutionChart: React.FC<
     });
   }, [activeSeries, filteredRows]);
 
-  // Radar comparison data (Inicial vs Atual across all available body parts)
-  const radarData = useMemo(() => {
-    const defs = SERIES_DEFS.filter((s) => availableKeys.includes(s.key));
-    return defs.map((s) => {
-      const vals = filteredRows
-        .map((m) => s.extract(m))
-        .filter(
-          (v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0
-        );
-      const inicial = vals[0] ?? 0;
-      const atual = vals[vals.length - 1] ?? 0;
-      return {
-        region: s.shortLabel,
-        inicial: Number(inicial.toFixed(1)),
-        atual: Number(atual.toFixed(1)),
-      };
-    });
-  }, [availableKeys, filteredRows]);
-
   const yDomain = useMemo<[number, number]>(() => {
     const nums: number[] = [];
     for (const row of timeSeriesData) {
@@ -301,7 +247,7 @@ export const MeasurementsEvolutionChart: React.FC<
     setUserCustomizedKeys(true);
     setSelectedKeys((prev) => {
       if (prev.includes(key)) {
-        if (prev.length <= 1) return prev; // Keep at least 1 visible
+        if (prev.length <= 1) return prev;
         return prev.filter((k) => k !== key);
       }
       return [...prev, key];
@@ -316,7 +262,7 @@ export const MeasurementsEvolutionChart: React.FC<
       className={`rounded-2xl bg-white dark:bg-[#151518] border border-[#E2E8F0] dark:border-[#26262B] shadow-sm dark:shadow-none p-5 flex flex-col justify-between gap-4 ${className}`}
     >
       {/* Header Row */}
-      <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
+      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
         <div>
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#475569] dark:text-[#A1A1AA]">
             <Ruler className="w-3.5 h-3.5 text-[#FF6B00] shrink-0" />
@@ -340,61 +286,52 @@ export const MeasurementsEvolutionChart: React.FC<
               </>
             )}
           </div>
-          <h2 className="mt-1 text-base sm:text-lg font-bold text-[#0F172A] dark:text-white">
+          <h2 className="mt-1 text-base sm:text-lg font-bold text-[#0F172A] dark:text-white tracking-tight">
             Evolução de Medidas Corporais
           </h2>
           <p className="text-xs text-[#475569] dark:text-[#A1A1AA]">
-            Acompanhe abdômen, cintura, peito, quadril, braço, coxa e panturrilha registrados manualmente ou pela análise de fotos IA.
+            Curva contínua das circunferências registradas manualmente ou pela análise corporal IA.
           </p>
         </div>
 
-        {/* Right Controls: Period + Chart Type */}
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {hasData && (
-            <div
-              role="tablist"
-              aria-label="Filtrar período das medidas corporais"
-              className="inline-flex items-center gap-0.5 p-1 rounded-xl bg-[#F1F5F9] dark:bg-[#0B0B0D] border border-[#E2E8F0] dark:border-[#26262B]"
-            >
-              {(
-                [
-                  { id: "30d", label: "30d" },
-                  { id: "90d", label: "90d" },
-                  { id: "all", label: "Tudo" },
-                ] as { id: MeasurementPeriod; label: string }[]
-              ).map((p) => {
-                const active = period === p.id;
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => setPeriod(p.id)}
-                    className={`min-h-[30px] px-2.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                      active
-                        ? "bg-[#0F172A] dark:bg-white text-white dark:text-[#0F172A]"
-                        : "text-[#475569] dark:text-[#A1A1AA] hover:text-[#0F172A] dark:hover:text-white"
-                    }`}
-                  >
-                    {p.label}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          <ChartTypeSelector
-            value={chartType}
-            onChange={setChartType}
-            options={CHART_TYPE_OPTIONS}
-            ariaLabel="Escolher tipo de gráfico de evolução de medidas"
-          />
-        </div>
+        {/* Period Filter */}
+        {hasData && (
+          <div
+            role="tablist"
+            aria-label="Filtrar período das medidas corporais"
+            className="inline-flex items-center gap-0.5 p-1 rounded-xl bg-[#F1F5F9] dark:bg-[#0B0B0D] border border-[#E2E8F0] dark:border-[#26262B] self-start shrink-0"
+          >
+            {(
+              [
+                { id: "30d", label: "30d" },
+                { id: "90d", label: "90d" },
+                { id: "all", label: "Tudo" },
+              ] as { id: MeasurementPeriod; label: string }[]
+            ).map((p) => {
+              const active = period === p.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setPeriod(p.id)}
+                  className={`min-h-[30px] px-2.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                    active
+                      ? "bg-[#0F172A] dark:bg-white text-white dark:text-[#0F172A]"
+                      : "text-[#475569] dark:text-[#A1A1AA] hover:text-[#0F172A] dark:hover:text-white"
+                  }`}
+                >
+                  {p.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
-      {/* Body Part Series Toggle Buttons (when data exists & not radar) */}
-      {hasData && chartType !== "radar" && (
+      {/* Body Part Series Filter Chips */}
+      {hasData && (
         <div className="flex flex-wrap items-center gap-1.5">
           {SERIES_DEFS.filter((s) => availableKeys.includes(s.key)).map((s) => {
             const active = activeSeries.some((a) => a.key === s.key);
@@ -473,297 +410,109 @@ export const MeasurementsEvolutionChart: React.FC<
         </div>
       ) : (
         <div className="w-full h-[270px]">
-          {chartType === "line" && (
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart
-                data={timeSeriesData}
-                margin={{ top: 10, right: 16, left: 0, bottom: 4 }}
-              >
-                <CartesianGrid
-                  stroke={chartColors.gridStroke}
-                  strokeDasharray="3 3"
-                  vertical={false}
-                />
-                <XAxis
-                  dataKey="dateLabel"
-                  stroke={chartColors.axisStroke}
-                  tick={{ fill: chartColors.tickFill, fontSize: 11 }}
-                  tickLine={false}
-                  axisLine={{ stroke: chartColors.gridStroke }}
-                />
-                <YAxis
-                  width={48}
-                  domain={yDomain}
-                  stroke={chartColors.axisStroke}
-                  tick={{ fill: chartColors.tickFill, fontSize: 11 }}
-                  tickLine={false}
-                  axisLine={false}
-                  unit="cm"
-                />
-                <Tooltip
-                  contentStyle={chartColors.tooltipStyle}
-                  labelStyle={chartColors.tooltipLabelStyle}
-                  labelFormatter={(_, payload) =>
-                    String(payload?.[0]?.payload?.fullDate || "")
-                  }
-                  formatter={(value: unknown, name: unknown) => {
-                    const num = Number(value);
-                    return [
-                      Number.isFinite(num) ? `${num.toFixed(1)} cm` : "—",
-                      String(name),
-                    ];
-                  }}
-                />
-                <Legend
-                  verticalAlign="top"
-                  height={28}
-                  iconType="circle"
-                  formatter={(val) => (
-                    <span className="text-[11px] font-semibold text-[#334155] dark:text-[#D4D4D8]">
-                      {val}
-                    </span>
-                  )}
-                />
+          <ResponsiveContainer width="100%" height="100%">
+            <AreaChart
+              data={timeSeriesData}
+              margin={{ top: 12, right: 16, left: 0, bottom: 4 }}
+            >
+              <defs>
                 {activeSeries.map((s) => (
-                  <Line
+                  <linearGradient
                     key={s.key}
-                    type="monotone"
-                    dataKey={s.key}
-                    name={s.label}
-                    stroke={s.color}
-                    strokeWidth={2.5}
-                    connectNulls
-                    dot={{
-                      r: 4,
-                      fill: s.color,
-                      stroke: chartColors.dotStroke,
-                      strokeWidth: 2,
-                    }}
-                    activeDot={{
-                      r: 6,
-                      fill: s.color,
-                      stroke: "#FFFFFF",
-                      strokeWidth: 2,
-                    }}
-                  />
+                    id={`meas_exec_grad_${uid}_${s.key}`}
+                    x1="0"
+                    y1="0"
+                    x2="0"
+                    y2="1"
+                  >
+                    <stop offset="0%" stopColor={s.color} stopOpacity={0.22} />
+                    <stop offset="92%" stopColor={s.color} stopOpacity={0.01} />
+                  </linearGradient>
                 ))}
-              </LineChart>
-            </ResponsiveContainer>
-          )}
-
-          {chartType === "area" && (
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart
-                data={timeSeriesData}
-                margin={{ top: 10, right: 16, left: 0, bottom: 4 }}
-              >
-                <defs>
-                  {activeSeries.map((s) => (
-                    <linearGradient
-                      key={s.key}
-                      id={`meas_grad_${uid}_${s.key}`}
-                      x1="0"
-                      y1="0"
-                      x2="0"
-                      y2="1"
-                    >
-                      <stop offset="5%" stopColor={s.color} stopOpacity={0.32} />
-                      <stop offset="95%" stopColor={s.color} stopOpacity={0.02} />
-                    </linearGradient>
-                  ))}
-                </defs>
-                <CartesianGrid
-                  stroke={chartColors.gridStroke}
-                  strokeDasharray="3 3"
-                  vertical={false}
-                />
-                <XAxis
-                  dataKey="dateLabel"
-                  stroke={chartColors.axisStroke}
-                  tick={{ fill: chartColors.tickFill, fontSize: 11 }}
-                  tickLine={false}
-                  axisLine={{ stroke: chartColors.gridStroke }}
-                />
-                <YAxis
-                  width={48}
-                  domain={yDomain}
-                  stroke={chartColors.axisStroke}
-                  tick={{ fill: chartColors.tickFill, fontSize: 11 }}
-                  tickLine={false}
-                  axisLine={false}
-                  unit="cm"
-                />
-                <Tooltip
-                  contentStyle={chartColors.tooltipStyle}
-                  labelStyle={chartColors.tooltipLabelStyle}
-                  labelFormatter={(_, payload) =>
-                    String(payload?.[0]?.payload?.fullDate || "")
-                  }
-                  formatter={(value: unknown, name: unknown) => {
-                    const num = Number(value);
-                    return [
-                      Number.isFinite(num) ? `${num.toFixed(1)} cm` : "—",
-                      String(name),
-                    ];
+              </defs>
+              <CartesianGrid
+                stroke={chartColors.gridStroke}
+                strokeDasharray="3 4"
+                strokeOpacity={0.65}
+                vertical={false}
+              />
+              <XAxis
+                dataKey="dateLabel"
+                stroke={chartColors.axisStroke}
+                tick={{
+                  fill: chartColors.tickFill,
+                  fontSize: 11,
+                  fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+                }}
+                tickLine={false}
+                axisLine={{ stroke: chartColors.gridStroke }}
+                dy={6}
+              />
+              <YAxis
+                width={50}
+                domain={yDomain}
+                stroke={chartColors.axisStroke}
+                tick={{
+                  fill: chartColors.tickFill,
+                  fontSize: 11,
+                  fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+                }}
+                tickLine={false}
+                axisLine={false}
+                tickFormatter={(v: number) => `${v}cm`}
+              />
+              <Tooltip
+                cursor={{
+                  stroke: chartColors.cursorStroke,
+                  strokeWidth: 1,
+                  strokeDasharray: "3 3",
+                }}
+                content={({ active, payload }) => {
+                  if (!active || !payload || payload.length === 0) return null;
+                  const fullDate = String(payload[0]?.payload?.fullDate || "");
+                  const rows = payload
+                    .filter((entry) => typeof entry.value === "number" && Number.isFinite(entry.value))
+                    .map((entry) => ({
+                      label: String(entry.name || entry.dataKey || ""),
+                      value: `${Number(entry.value).toFixed(1)} cm`,
+                      color: String(entry.color || "#FF6B00"),
+                    }));
+                  return (
+                    <ExecutiveChartTooltip
+                      active={active}
+                      title={fullDate}
+                      subtitle="Circunferências medidas"
+                      rows={rows}
+                    />
+                  );
+                }}
+              />
+              {activeSeries.map((s) => (
+                <Area
+                  key={s.key}
+                  type="monotone"
+                  dataKey={s.key}
+                  name={s.label}
+                  stroke={s.color}
+                  strokeWidth={2.5}
+                  fill={`url(#meas_exec_grad_${uid}_${s.key})`}
+                  connectNulls
+                  dot={{
+                    r: 3.5,
+                    fill: s.color,
+                    stroke: chartColors.dotStroke,
+                    strokeWidth: 2,
+                  }}
+                  activeDot={{
+                    r: 5.5,
+                    fill: s.color,
+                    stroke: "#FFFFFF",
+                    strokeWidth: 2,
                   }}
                 />
-                <Legend
-                  verticalAlign="top"
-                  height={28}
-                  iconType="circle"
-                  formatter={(val) => (
-                    <span className="text-[11px] font-semibold text-[#334155] dark:text-[#D4D4D8]">
-                      {val}
-                    </span>
-                  )}
-                />
-                {activeSeries.map((s) => (
-                  <Area
-                    key={s.key}
-                    type="monotone"
-                    dataKey={s.key}
-                    name={s.label}
-                    stroke={s.color}
-                    strokeWidth={2.25}
-                    fill={`url(#meas_grad_${uid}_${s.key})`}
-                    connectNulls
-                    dot={{
-                      r: 3.5,
-                      fill: s.color,
-                      stroke: chartColors.dotStroke,
-                      strokeWidth: 1.5,
-                    }}
-                  />
-                ))}
-              </AreaChart>
-            </ResponsiveContainer>
-          )}
-
-          {chartType === "bar" && (
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart
-                data={timeSeriesData}
-                margin={{ top: 10, right: 16, left: 0, bottom: 4 }}
-              >
-                <CartesianGrid
-                  stroke={chartColors.gridStroke}
-                  strokeDasharray="3 3"
-                  vertical={false}
-                />
-                <XAxis
-                  dataKey="dateLabel"
-                  stroke={chartColors.axisStroke}
-                  tick={{ fill: chartColors.tickFill, fontSize: 11 }}
-                  tickLine={false}
-                  axisLine={{ stroke: chartColors.gridStroke }}
-                />
-                <YAxis
-                  width={48}
-                  domain={[0, yDomain[1]]}
-                  stroke={chartColors.axisStroke}
-                  tick={{ fill: chartColors.tickFill, fontSize: 11 }}
-                  tickLine={false}
-                  axisLine={false}
-                  unit="cm"
-                />
-                <Tooltip
-                  cursor={{ fill: "rgba(255, 107, 0, 0.08)" }}
-                  contentStyle={chartColors.tooltipStyle}
-                  labelStyle={chartColors.tooltipLabelStyle}
-                  labelFormatter={(_, payload) =>
-                    String(payload?.[0]?.payload?.fullDate || "")
-                  }
-                  formatter={(value: unknown, name: unknown) => {
-                    const num = Number(value);
-                    return [
-                      Number.isFinite(num) ? `${num.toFixed(1)} cm` : "—",
-                      String(name),
-                    ];
-                  }}
-                />
-                <Legend
-                  verticalAlign="top"
-                  height={28}
-                  iconType="circle"
-                  formatter={(val) => (
-                    <span className="text-[11px] font-semibold text-[#334155] dark:text-[#D4D4D8]">
-                      {val}
-                    </span>
-                  )}
-                />
-                {activeSeries.map((s) => (
-                  <Bar
-                    key={s.key}
-                    dataKey={s.key}
-                    name={s.label}
-                    fill={s.color}
-                    radius={[5, 5, 0, 0]}
-                    maxBarSize={26}
-                  />
-                ))}
-              </BarChart>
-            </ResponsiveContainer>
-          )}
-
-          {chartType === "radar" && (
-            <ResponsiveContainer width="100%" height="100%">
-              <RadarChart cx="50%" cy="52%" outerRadius="68%" data={radarData}>
-                <PolarGrid stroke={chartColors.gridStroke} />
-                <PolarAngleAxis
-                  dataKey="region"
-                  tick={{
-                    fill: chartColors.strongTickFill,
-                    fontSize: 11,
-                    fontWeight: 600,
-                  }}
-                />
-                <PolarRadiusAxis
-                  angle={30}
-                  tick={{ fill: chartColors.tickFill, fontSize: 10 }}
-                  axisLine={false}
-                />
-                <Tooltip
-                  contentStyle={chartColors.tooltipStyle}
-                  formatter={(value: unknown, name: unknown) => {
-                    const num = Number(value);
-                    return [
-                      Number.isFinite(num) ? `${num.toFixed(1)} cm` : "—",
-                      String(name),
-                    ];
-                  }}
-                />
-                <Legend
-                  verticalAlign="top"
-                  height={26}
-                  iconType="circle"
-                  formatter={(val) => (
-                    <span className="text-[11px] font-semibold text-[#334155] dark:text-[#D4D4D8]">
-                      {val}
-                    </span>
-                  )}
-                />
-                {filteredRows.length >= 2 && (
-                  <Radar
-                    name="Medida inicial (cm)"
-                    dataKey="inicial"
-                    stroke="#64748B"
-                    strokeWidth={1.75}
-                    strokeDasharray="4 3"
-                    fill="#64748B"
-                    fillOpacity={0.14}
-                  />
-                )}
-                <Radar
-                  name="Medida atual (cm)"
-                  dataKey="atual"
-                  stroke="#FF6B00"
-                  strokeWidth={2.25}
-                  fill="#FF6B00"
-                  fillOpacity={0.3}
-                />
-              </RadarChart>
-            </ResponsiveContainer>
-          )}
+              ))}
+            </AreaChart>
+          </ResponsiveContainer>
         </div>
       )}
 
@@ -781,7 +530,7 @@ export const MeasurementsEvolutionChart: React.FC<
               return (
                 <div
                   key={item.key}
-                  className="rounded-xl bg-[#F8FAFC] dark:bg-[#0B0B0D] px-3 py-2 flex items-center justify-between gap-2"
+                  className="rounded-xl bg-[#F8FAFC] dark:bg-[#0B0B0D] border border-[#E2E8F0]/70 dark:border-[#26262B] px-3 py-2 flex items-center justify-between gap-2"
                 >
                   <div className="min-w-0">
                     <span className="text-[11px] text-[#475569] dark:text-[#A1A1AA] flex items-center gap-1.5">

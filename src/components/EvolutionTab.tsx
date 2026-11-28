@@ -2,13 +2,7 @@ import React, { useMemo, useState } from "react";
 import {
   Area,
   AreaChart,
-  Bar,
-  BarChart,
   CartesianGrid,
-  ComposedChart,
-  Legend,
-  Line,
-  LineChart,
   ReferenceLine,
   ResponsiveContainer,
   Tooltip,
@@ -19,9 +13,11 @@ import {
   Activity,
   Award,
   Calendar,
+  Check,
   Crown,
   Dumbbell,
   Flame,
+  Pencil,
   Plus,
   Ruler,
   Scale,
@@ -30,28 +26,22 @@ import {
   Trash2,
   TrendingDown,
   Trophy,
+  X,
 } from "lucide-react";
 import { computeWeightLossStats } from "../data/achievements";
 import { useTheme } from "./ErrorBoundary";
-import { ChartTypeSelector } from "./ChartTypeSelector";
+import { ExecutiveChartTooltip } from "./ExecutiveChartTooltip";
 import { MeasurementsEvolutionChart } from "./MeasurementsEvolutionChart";
 import { WeeklyPhotosCard } from "./WeeklyPhotosCard";
 import { getTodayIso } from "../hooks/useBiancoState";
 import { BiancoAppState, BodyMeasurement, StudentProfile, TabId } from "../types";
 
 type WeightChartPeriod = "30d" | "90d" | "all";
-type WeightChartType = "line" | "area" | "bar" | "composed";
-
-const WEIGHT_CHART_OPTIONS: { id: WeightChartType; label: string }[] = [
-  { id: "line", label: "Linha" },
-  { id: "area", label: "Área" },
-  { id: "bar", label: "Barras" },
-  { id: "composed", label: "Misto" },
-];
 
 interface EvolutionTabProps {
   state: BiancoAppState;
   onAddMeasurement: (entry: Omit<BodyMeasurement, "id">) => void;
+  onUpdateMeasurement: (entry: BodyMeasurement) => void;
   onDeleteMeasurement: (id: string) => void;
   onDeleteWorkoutSession?: (id: string) => void;
   onUpdateProfile: (patch: Partial<StudentProfile>) => void;
@@ -98,6 +88,7 @@ function formatPair(right?: number, left?: number, legacy?: number): string {
 export const EvolutionTab: React.FC<EvolutionTabProps> = ({
   state,
   onAddMeasurement,
+  onUpdateMeasurement,
   onDeleteMeasurement,
   onDeleteWorkoutSession,
   onUpdateProfile,
@@ -116,30 +107,48 @@ export const EvolutionTab: React.FC<EvolutionTabProps> = ({
   const [calfCm, setCalfCm] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
   const [chartPeriod, setChartPeriod] = useState<WeightChartPeriod>("all");
-  const [weightChartType, setWeightChartType] =
-    useState<WeightChartType>("line");
+
+  // Modal state for editing any saved weight & measurement entry (or updating current weight)
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [isEditModalOpen, setIsEditModalOpen] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState<{
+    date: string;
+    weightKg: string;
+    neckCm: string;
+    chestCm: string;
+    waistCm: string;
+    abdomenCm: string;
+    hipCm: string;
+    armRightCm: string;
+    armLeftCm: string;
+    thighRightCm: string;
+    thighLeftCm: string;
+    calfCm: string;
+  }>({
+    date: getTodayIso(),
+    weightKg: "",
+    neckCm: "",
+    chestCm: "",
+    waistCm: "",
+    abdomenCm: "",
+    hipCm: "",
+    armRightCm: "",
+    armLeftCm: "",
+    thighRightCm: "",
+    thighLeftCm: "",
+    calfCm: "",
+  });
 
   const weightLossStats = useMemo(() => computeWeightLossStats(state), [state]);
 
   const chartColors = useMemo(
     () => ({
-      gridStroke: isDark ? "#26262B" : "#E2E8F0",
-      axisStroke: isDark ? "#A1A1AA" : "#64748B",
-      tickFill: isDark ? "#A1A1AA" : "#475569",
-      dotStroke: isDark ? "#0B0B0D" : "#FFFFFF",
-      activeDotFill: isDark ? "#FFFFFF" : "#0F172A",
-      metaStroke: isDark ? "#71717A" : "#94A3B8",
-      tooltipStyle: {
-        backgroundColor: isDark ? "#0B0B0D" : "#FFFFFF",
-        borderColor: isDark ? "#26262B" : "#E2E8F0",
-        borderRadius: "12px",
-        fontSize: "12px",
-        color: isDark ? "#FFFFFF" : "#0F172A",
-        boxShadow: isDark ? undefined : "0 8px 24px rgba(15, 23, 42, 0.08)",
-      },
-      tooltipLabelStyle: {
-        color: isDark ? "#A1A1AA" : "#475569",
-      },
+      gridStroke: isDark ? "#23232A" : "#E2E8F0",
+      axisStroke: isDark ? "#52525B" : "#CBD5E1",
+      tickFill: isDark ? "#A1A1AA" : "#64748B",
+      dotStroke: isDark ? "#151518" : "#FFFFFF",
+      cursorStroke: isDark ? "#3F3F46" : "#CBD5E1",
     }),
     [isDark]
   );
@@ -326,6 +335,127 @@ export const EvolutionTab: React.FC<EvolutionTabProps> = ({
     }
   };
 
+  const openEditMeasurementModal = (entry?: BodyMeasurement) => {
+    setEditError(null);
+    if (entry) {
+      setEditingId(entry.id);
+      setEditDraft({
+        date: entry.date,
+        weightKg: String(entry.weightKg),
+        neckCm: entry.neckCm !== undefined ? String(entry.neckCm) : "",
+        chestCm: entry.chestCm !== undefined ? String(entry.chestCm) : "",
+        waistCm: entry.waistCm !== undefined ? String(entry.waistCm) : "",
+        abdomenCm: entry.abdomenCm !== undefined ? String(entry.abdomenCm) : "",
+        hipCm: entry.hipCm !== undefined ? String(entry.hipCm) : "",
+        armRightCm:
+          entry.armRightCm !== undefined
+            ? String(entry.armRightCm)
+            : entry.armCm !== undefined
+            ? String(entry.armCm)
+            : "",
+        armLeftCm: entry.armLeftCm !== undefined ? String(entry.armLeftCm) : "",
+        thighRightCm:
+          entry.thighRightCm !== undefined
+            ? String(entry.thighRightCm)
+            : entry.thighCm !== undefined
+            ? String(entry.thighCm)
+            : "",
+        thighLeftCm:
+          entry.thighLeftCm !== undefined ? String(entry.thighLeftCm) : "",
+        calfCm: entry.calfCm !== undefined ? String(entry.calfCm) : "",
+      });
+    } else {
+      setEditingId(null);
+      setEditDraft({
+        date: getTodayIso(),
+        weightKg: String(latestWeight),
+        neckCm: "",
+        chestCm: "",
+        waistCm: "",
+        abdomenCm: "",
+        hipCm: "",
+        armRightCm: "",
+        armLeftCm: "",
+        thighRightCm: "",
+        thighLeftCm: "",
+        calfCm: "",
+      });
+    }
+    setIsEditModalOpen(true);
+  };
+
+  const handleSaveEditMeasurement = (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsedWeight = parseFloat(editDraft.weightKg.replace(",", "."));
+    if (!Number.isFinite(parsedWeight) || parsedWeight < 30 || parsedWeight > 300) {
+      setEditError("Informe um peso corporal válido entre 30 e 300 kg.");
+      return;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(editDraft.date)) {
+      setEditError("Informe uma data válida.");
+      return;
+    }
+
+    const parseOpt = (val: string, label: string, min: number, max: number) => {
+      const trimmed = val.trim();
+      if (!trimmed) return undefined;
+      const n = parseFloat(trimmed.replace(",", "."));
+      if (!Number.isFinite(n) || n <= 0) {
+        throw new Error(`Valor inválido em ${label}. Use apenas números positivos.`);
+      }
+      if (n < min || n > max) {
+        throw new Error(`${label} deve estar entre ${min} e ${max} cm.`);
+      }
+      return Number(n.toFixed(1));
+    };
+
+    try {
+      const neck = parseOpt(editDraft.neckCm, "Pescoço", 20, 80);
+      const chest = parseOpt(editDraft.chestCm, "Peito", 50, 220);
+      const waist = parseOpt(editDraft.waistCm, "Cintura", 30, 250);
+      const abdomen = parseOpt(editDraft.abdomenCm, "Abdômen", 30, 250);
+      const hip = parseOpt(editDraft.hipCm, "Quadril", 50, 250);
+      const armR = parseOpt(editDraft.armRightCm, "Braço Direito", 10, 100);
+      const armL = parseOpt(editDraft.armLeftCm, "Braço Esquerdo", 10, 100);
+      const thighR = parseOpt(editDraft.thighRightCm, "Coxa Direita", 20, 150);
+      const thighL = parseOpt(editDraft.thighLeftCm, "Coxa Esquerda", 20, 150);
+      const calf = parseOpt(editDraft.calfCm, "Panturrilha", 15, 90);
+
+      const cleanPayload: Omit<BodyMeasurement, "id"> = {
+        date: editDraft.date,
+        weightKg: Number(parsedWeight.toFixed(1)),
+        ...(neck !== undefined ? { neckCm: neck } : {}),
+        ...(chest !== undefined ? { chestCm: chest } : {}),
+        ...(waist !== undefined ? { waistCm: waist } : {}),
+        ...(abdomen !== undefined ? { abdomenCm: abdomen } : {}),
+        ...(hip !== undefined ? { hipCm: hip } : {}),
+        ...(armR !== undefined ? { armRightCm: armR, armCm: armR } : {}),
+        ...(armL !== undefined ? { armLeftCm: armL } : {}),
+        ...(thighR !== undefined ? { thighRightCm: thighR, thighCm: thighR } : {}),
+        ...(thighL !== undefined ? { thighLeftCm: thighL } : {}),
+        ...(calf !== undefined ? { calfCm: calf } : {}),
+      };
+
+      if (editingId) {
+        onUpdateMeasurement({
+          id: editingId,
+          ...cleanPayload,
+        });
+        onToast("Peso e medidas atualizados com sucesso!", "success");
+      } else {
+        onAddMeasurement(cleanPayload);
+        onToast("Peso e medidas salvos na evolução!", "success");
+      }
+
+      setWeightKg(String(cleanPayload.weightKg));
+      setEditError(null);
+      setIsEditModalOpen(false);
+      setEditingId(null);
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : "Revise os valores informados.");
+    }
+  };
+
   const medalSteps = useMemo(
     () =>
       Array.from({ length: 10 }, (_, idx) => {
@@ -403,9 +533,26 @@ export const EvolutionTab: React.FC<EvolutionTabProps> = ({
 
       {/* KPI Strip */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <div className="rounded-2xl bg-white dark:bg-[#151518] border border-[#E2E8F0] dark:border-[#26262B] shadow-sm dark:shadow-none p-4">
-          <span className="text-xs text-[#475569] dark:text-[#A1A1AA]">Peso atual</span>
-          <p className="mt-1.5 font-mono text-2xl font-bold tabular-nums text-[#0F172A] dark:text-white">
+        <div className="rounded-2xl bg-white dark:bg-[#151518] border border-[#E2E8F0] dark:border-[#26262B] shadow-sm dark:shadow-none p-4 flex flex-col justify-between gap-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs text-[#475569] dark:text-[#A1A1AA]">Peso atual</span>
+            <button
+              type="button"
+              onClick={() =>
+                openEditMeasurementModal(
+                  sortedMeasurements.length > 0
+                    ? sortedMeasurements[sortedMeasurements.length - 1]
+                    : undefined
+                )
+              }
+              title="Editar peso atual e medidas"
+              className="inline-flex items-center gap-1 text-[11px] font-bold text-[#FF6B00] hover:text-[#EA580C] transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Pencil className="w-3 h-3" />
+              <span>Editar</span>
+            </button>
+          </div>
+          <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-[#0F172A] dark:text-white">
             {latestWeight.toFixed(1)}{" "}
             <span className="text-xs font-normal text-[#475569] dark:text-[#A1A1AA]">kg</span>
           </p>
@@ -669,365 +816,155 @@ export const EvolutionTab: React.FC<EvolutionTabProps> = ({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] font-semibold text-[#64748B] dark:text-[#A1A1AA]">
-                Tipo de gráfico
+            <div className="flex flex-wrap items-center gap-4 text-[11px] font-semibold text-[#475569] dark:text-[#A1A1AA]">
+              <span className="inline-flex items-center gap-1.5">
+                <span aria-hidden="true" className="w-2.5 h-2.5 rounded-xs bg-[#FF6B00]" />
+                <span>Peso registrado (kg)</span>
               </span>
-              <ChartTypeSelector
-                value={weightChartType}
-                onChange={setWeightChartType}
-                options={WEIGHT_CHART_OPTIONS}
-                ariaLabel="Escolher tipo de gráfico de evolução de peso"
-              />
+              <span className="inline-flex items-center gap-1.5">
+                <span
+                  aria-hidden="true"
+                  className="w-4 h-0.5 border-t-2 border-dashed border-emerald-500"
+                />
+                <span className="font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                  Meta {state.profile.targetWeightKg.toFixed(1)} kg
+                </span>
+              </span>
             </div>
           </div>
 
-          <div className="w-full h-[275px]">
+          <div className="w-full h-[280px]">
             <ResponsiveContainer width="100%" height="100%">
-              {weightChartType === "line" ? (
-                <LineChart
-                  data={chartData}
-                  margin={{ top: 12, right: 16, left: 0, bottom: 5 }}
-                >
-                  <CartesianGrid
-                    stroke={chartColors.gridStroke}
-                    strokeDasharray="3 3"
-                    vertical={false}
-                  />
-                  <XAxis
-                    dataKey="dateLabel"
-                    stroke={chartColors.axisStroke}
-                    tick={{ fill: chartColors.tickFill, fontSize: 12 }}
-                    tickLine={false}
-                    axisLine={{ stroke: chartColors.gridStroke }}
-                  />
-                  <YAxis
-                    width={48}
-                    domain={yDomain}
-                    stroke={chartColors.axisStroke}
-                    tick={{ fill: chartColors.tickFill, fontSize: 12 }}
-                    tickLine={false}
-                    axisLine={false}
-                    unit="kg"
-                  />
-                  <Tooltip
-                    contentStyle={chartColors.tooltipStyle}
-                    labelStyle={chartColors.tooltipLabelStyle}
-                    labelFormatter={(_, payload) => {
-                      const row = payload?.[0]?.payload;
-                      if (!row) return "";
-                      const deltaLabel =
-                        row.deltaPrev === 0
-                          ? ""
-                          : ` (${row.deltaPrev > 0 ? "+" : ""}${row.deltaPrev.toFixed(1)} kg vs anterior)`;
-                      return `${row.fullDate}${deltaLabel}`;
-                    }}
-                    formatter={(value, name) => {
-                      const num =
-                        typeof value === "number" ? value : Number(value);
-                      const label =
-                        name === "meta" ? "Peso Meta" : "Peso Registrado";
-                      return [
-                        Number.isFinite(num) ? `${num.toFixed(1)} kg` : "—",
-                        label,
-                      ];
-                    }}
-                  />
-                  <Legend
-                    verticalAlign="top"
-                    height={28}
-                    iconType="circle"
-                    formatter={(value) => (
-                      <span className="text-xs font-semibold text-[#334155] dark:text-[#D4D4D8]">
-                        {value === "meta"
-                          ? `Peso Meta (${state.profile.targetWeightKg} kg)`
-                          : "Peso Registrado (kg)"}
-                      </span>
-                    )}
-                  />
-                  <ReferenceLine
-                    y={state.profile.targetWeightKg}
-                    stroke="#FF6B00"
-                    strokeDasharray="5 5"
-                    strokeOpacity={0.65}
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey="meta"
-                    name="meta"
-                    stroke={chartColors.metaStroke}
-                    strokeWidth={1.75}
-                    strokeDasharray="4 4"
-                    dot={false}
-                    activeDot={false}
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey="peso"
-                    name="peso"
-                    stroke="#FF6B00"
-                    strokeWidth={3}
-                    dot={{
-                      r: 4.5,
-                      fill: "#FF6B00",
-                      stroke: chartColors.dotStroke,
-                      strokeWidth: 2,
-                    }}
-                    activeDot={{
-                      r: 6.5,
-                      fill: chartColors.activeDotFill,
-                      stroke: "#FF6B00",
-                      strokeWidth: 2,
-                    }}
-                  />
-                </LineChart>
-              ) : weightChartType === "area" ? (
-                <AreaChart
-                  data={chartData}
-                  margin={{ top: 12, right: 16, left: 0, bottom: 5 }}
-                >
-                  <defs>
-                    <linearGradient
-                      id="evWeightAreaGrad"
-                      x1="0"
-                      y1="0"
-                      x2="0"
-                      y2="1"
-                    >
-                      <stop offset="5%" stopColor="#FF6B00" stopOpacity={0.35} />
-                      <stop offset="95%" stopColor="#FF6B00" stopOpacity={0.02} />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid
-                    stroke={chartColors.gridStroke}
-                    strokeDasharray="3 3"
-                    vertical={false}
-                  />
-                  <XAxis
-                    dataKey="dateLabel"
-                    stroke={chartColors.axisStroke}
-                    tick={{ fill: chartColors.tickFill, fontSize: 12 }}
-                    tickLine={false}
-                    axisLine={{ stroke: chartColors.gridStroke }}
-                  />
-                  <YAxis
-                    width={48}
-                    domain={yDomain}
-                    stroke={chartColors.axisStroke}
-                    tick={{ fill: chartColors.tickFill, fontSize: 12 }}
-                    tickLine={false}
-                    axisLine={false}
-                    unit="kg"
-                  />
-                  <Tooltip
-                    contentStyle={chartColors.tooltipStyle}
-                    labelStyle={chartColors.tooltipLabelStyle}
-                    labelFormatter={(_, payload) => {
-                      const row = payload?.[0]?.payload;
-                      if (!row) return "";
-                      const deltaLabel =
-                        row.deltaPrev === 0
-                          ? ""
-                          : ` (${row.deltaPrev > 0 ? "+" : ""}${row.deltaPrev.toFixed(1)} kg vs anterior)`;
-                      return `${row.fullDate}${deltaLabel}`;
-                    }}
-                    formatter={(value, name) => {
-                      const num =
-                        typeof value === "number" ? value : Number(value);
-                      return [
-                        Number.isFinite(num) ? `${num.toFixed(1)} kg` : "—",
-                        name === "meta" ? "Peso Meta" : "Peso Registrado",
-                      ];
-                    }}
-                  />
-                  <Legend
-                    verticalAlign="top"
-                    height={28}
-                    iconType="circle"
-                    formatter={(value) => (
-                      <span className="text-xs font-semibold text-[#334155] dark:text-[#D4D4D8]">
-                        {value === "meta"
-                          ? `Peso Meta (${state.profile.targetWeightKg} kg)`
-                          : "Peso Registrado (kg)"}
-                      </span>
-                    )}
-                  />
-                  <ReferenceLine
-                    y={state.profile.targetWeightKg}
-                    stroke="#FF6B00"
-                    strokeDasharray="5 5"
-                    strokeOpacity={0.7}
-                  />
-                  <Area
-                    type="monotone"
-                    dataKey="peso"
-                    name="peso"
-                    stroke="#FF6B00"
-                    strokeWidth={2.75}
-                    fill="url(#evWeightAreaGrad)"
-                    dot={{
-                      r: 4,
-                      fill: "#FF6B00",
-                      stroke: chartColors.dotStroke,
-                      strokeWidth: 2,
-                    }}
-                  />
-                </AreaChart>
-              ) : weightChartType === "bar" ? (
-                <BarChart
-                  data={chartData}
-                  margin={{ top: 12, right: 16, left: 0, bottom: 5 }}
-                >
-                  <CartesianGrid
-                    stroke={chartColors.gridStroke}
-                    strokeDasharray="3 3"
-                    vertical={false}
-                  />
-                  <XAxis
-                    dataKey="dateLabel"
-                    stroke={chartColors.axisStroke}
-                    tick={{ fill: chartColors.tickFill, fontSize: 12 }}
-                    tickLine={false}
-                    axisLine={{ stroke: chartColors.gridStroke }}
-                  />
-                  <YAxis
-                    width={48}
-                    domain={yDomain}
-                    stroke={chartColors.axisStroke}
-                    tick={{ fill: chartColors.tickFill, fontSize: 12 }}
-                    tickLine={false}
-                    axisLine={false}
-                    unit="kg"
-                  />
-                  <Tooltip
-                    cursor={{ fill: "rgba(255, 107, 0, 0.08)" }}
-                    contentStyle={chartColors.tooltipStyle}
-                    labelStyle={chartColors.tooltipLabelStyle}
-                    labelFormatter={(_, payload) => {
-                      const row = payload?.[0]?.payload;
-                      return row ? row.fullDate : "";
-                    }}
-                    formatter={(value) => {
-                      const num =
-                        typeof value === "number" ? value : Number(value);
-                      return [
-                        Number.isFinite(num) ? `${num.toFixed(1)} kg` : "—",
-                        "Peso Registrado",
-                      ];
-                    }}
-                  />
-                  <Legend
-                    verticalAlign="top"
-                    height={28}
-                    iconType="circle"
-                    formatter={() => (
-                      <span className="text-xs font-semibold text-[#334155] dark:text-[#D4D4D8]">
-                        Peso Registrado (kg) · Meta {state.profile.targetWeightKg} kg
-                      </span>
-                    )}
-                  />
-                  <ReferenceLine
-                    y={state.profile.targetWeightKg}
-                    stroke="#10B981"
-                    strokeDasharray="5 5"
-                    strokeWidth={2}
-                  />
-                  <Bar
-                    dataKey="peso"
-                    name="peso"
-                    fill="#FF6B00"
-                    radius={[7, 7, 2, 2]}
-                    maxBarSize={38}
-                  />
-                </BarChart>
-              ) : (
-                <ComposedChart
-                  data={chartData}
-                  margin={{ top: 12, right: 16, left: 0, bottom: 5 }}
-                >
-                  <CartesianGrid
-                    stroke={chartColors.gridStroke}
-                    strokeDasharray="3 3"
-                    vertical={false}
-                  />
-                  <XAxis
-                    dataKey="dateLabel"
-                    stroke={chartColors.axisStroke}
-                    tick={{ fill: chartColors.tickFill, fontSize: 12 }}
-                    tickLine={false}
-                    axisLine={{ stroke: chartColors.gridStroke }}
-                  />
-                  <YAxis
-                    width={48}
-                    domain={yDomain}
-                    stroke={chartColors.axisStroke}
-                    tick={{ fill: chartColors.tickFill, fontSize: 12 }}
-                    tickLine={false}
-                    axisLine={false}
-                    unit="kg"
-                  />
-                  <Tooltip
-                    cursor={{ fill: "rgba(255, 107, 0, 0.08)" }}
-                    contentStyle={chartColors.tooltipStyle}
-                    labelStyle={chartColors.tooltipLabelStyle}
-                    labelFormatter={(_, payload) => {
-                      const row = payload?.[0]?.payload;
-                      return row ? row.fullDate : "";
-                    }}
-                    formatter={(value, name) => {
-                      const num =
-                        typeof value === "number" ? value : Number(value);
-                      return [
-                        Number.isFinite(num) ? `${num.toFixed(1)} kg` : "—",
-                        name === "meta" ? "Peso Meta" : "Peso Registrado",
-                      ];
-                    }}
-                  />
-                  <Legend
-                    verticalAlign="top"
-                    height={28}
-                    iconType="circle"
-                    formatter={(value) => (
-                      <span className="text-xs font-semibold text-[#334155] dark:text-[#D4D4D8]">
-                        {value === "meta"
-                          ? `Meta (${state.profile.targetWeightKg} kg)`
-                          : "Peso Registrado (kg)"}
-                      </span>
-                    )}
-                  />
-                  <Bar
-                    dataKey="peso"
-                    name="peso"
-                    fill="#FF6B00"
-                    fillOpacity={0.28}
-                    radius={[6, 6, 0, 0]}
-                    maxBarSize={34}
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey="meta"
-                    name="meta"
-                    stroke="#10B981"
-                    strokeWidth={1.75}
-                    strokeDasharray="4 4"
-                    dot={false}
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey="peso"
-                    name="peso"
-                    legendType="none"
-                    stroke="#FF6B00"
-                    strokeWidth={2.75}
-                    dot={{
-                      r: 4,
-                      fill: "#FF6B00",
-                      stroke: chartColors.dotStroke,
-                      strokeWidth: 2,
-                    }}
-                  />
-                </ComposedChart>
-              )}
+              <AreaChart
+                data={chartData}
+                margin={{ top: 14, right: 16, left: 0, bottom: 4 }}
+              >
+                <defs>
+                  <linearGradient
+                    id="evExecWeightGrad"
+                    x1="0"
+                    y1="0"
+                    x2="0"
+                    y2="1"
+                  >
+                    <stop offset="0%" stopColor="#FF6B00" stopOpacity={0.28} />
+                    <stop offset="92%" stopColor="#FF6B00" stopOpacity={0.01} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid
+                  stroke={chartColors.gridStroke}
+                  strokeDasharray="3 4"
+                  strokeOpacity={0.65}
+                  vertical={false}
+                />
+                <XAxis
+                  dataKey="dateLabel"
+                  stroke={chartColors.axisStroke}
+                  tick={{
+                    fill: chartColors.tickFill,
+                    fontSize: 11,
+                    fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+                  }}
+                  tickLine={false}
+                  axisLine={{ stroke: chartColors.gridStroke }}
+                  dy={6}
+                />
+                <YAxis
+                  width={50}
+                  domain={yDomain}
+                  stroke={chartColors.axisStroke}
+                  tick={{
+                    fill: chartColors.tickFill,
+                    fontSize: 11,
+                    fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+                  }}
+                  tickLine={false}
+                  axisLine={false}
+                  tickFormatter={(v: number) => `${v}kg`}
+                />
+                <Tooltip
+                  cursor={{
+                    stroke: chartColors.cursorStroke,
+                    strokeWidth: 1,
+                    strokeDasharray: "3 3",
+                  }}
+                  content={({ active, payload }) => {
+                    const row = payload?.[0]?.payload;
+                    if (!active || !row) return null;
+                    const diffMeta = Number(row.diffToMeta);
+                    const deltaPrev = Number(row.deltaPrev);
+                    const badge =
+                      deltaPrev !== 0
+                        ? {
+                            text: `${deltaPrev > 0 ? "+" : ""}${deltaPrev.toFixed(1)} kg`,
+                            tone: (deltaPrev < 0 ? "positive" : "negative") as
+                              | "positive"
+                              | "negative",
+                          }
+                        : undefined;
+                    return (
+                      <ExecutiveChartTooltip
+                        active={active}
+                        title={row.fullDate}
+                        badge={badge}
+                        rows={[
+                          {
+                            label: "Peso registrado",
+                            value: `${Number(row.peso).toFixed(1)} kg`,
+                            color: "#FF6B00",
+                          },
+                          {
+                            label: "Peso meta",
+                            value: `${Number(row.meta).toFixed(1)} kg`,
+                            color: "#10B981",
+                          },
+                        ]}
+                        footer={
+                          Math.abs(diffMeta) < 0.05
+                            ? "Na meta estipulada!"
+                            : diffMeta > 0
+                            ? `Faltam -${diffMeta.toFixed(1)} kg para atingir a meta.`
+                            : `${Math.abs(diffMeta).toFixed(1)} kg abaixo da meta.`
+                        }
+                      />
+                    );
+                  }}
+                />
+                <ReferenceLine
+                  y={state.profile.targetWeightKg}
+                  stroke="#10B981"
+                  strokeDasharray="5 4"
+                  strokeWidth={1.75}
+                  label={{
+                    value: `Meta ${state.profile.targetWeightKg.toFixed(1)}kg`,
+                    position: "insideTopRight",
+                    fill: "#10B981",
+                    fontSize: 10,
+                    fontWeight: 700,
+                    fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+                  }}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="peso"
+                  name="peso"
+                  stroke="#FF6B00"
+                  strokeWidth={2.75}
+                  fill="url(#evExecWeightGrad)"
+                  dot={{
+                    r: 4,
+                    fill: "#FF6B00",
+                    stroke: chartColors.dotStroke,
+                    strokeWidth: 2,
+                  }}
+                  activeDot={{
+                    r: 6,
+                    fill: "#FF6B00",
+                    stroke: "#FFFFFF",
+                    strokeWidth: 2,
+                  }}
+                />
+              </AreaChart>
             </ResponsiveContainer>
           </div>
 
@@ -1346,18 +1283,31 @@ export const EvolutionTab: React.FC<EvolutionTabProps> = ({
                     <td className="py-3 px-4 text-right font-mono tabular-nums text-[#475569] dark:text-[#A1A1AA] whitespace-nowrap">
                       {m.calfCm ? `${m.calfCm} cm` : "—"}
                     </td>
-                    <td className="py-3 px-4 text-right">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onDeleteMeasurement(m.id);
-                          onToast("Registro removido do histórico.", "info");
-                        }}
-                        aria-label={`Remover medição de ${formatFullDateBr(m.date)}`}
-                        className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-[#475569] dark:text-[#A1A1AA] hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-[#0B0B0D] transition-colors cursor-pointer"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center justify-end gap-1">
+                        <button
+                          type="button"
+                          onClick={() => openEditMeasurementModal(m)}
+                          aria-label={`Editar peso e medidas de ${formatFullDateBr(m.date)}`}
+                          title="Editar peso e medidas"
+                          className="min-h-[36px] px-2.5 inline-flex items-center justify-center gap-1 rounded-lg text-xs font-semibold text-[#475569] dark:text-[#D4D4D8] hover:text-[#FF6B00] hover:bg-[#FF6B00]/10 transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                          <span className="hidden sm:inline">Editar</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onDeleteMeasurement(m.id);
+                            onToast("Registro removido do histórico.", "info");
+                          }}
+                          aria-label={`Remover medição de ${formatFullDateBr(m.date)}`}
+                          title="Remover registro"
+                          className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-[#475569] dark:text-[#A1A1AA] hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-[#0B0B0D] transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -1491,6 +1441,170 @@ export const EvolutionTab: React.FC<EvolutionTabProps> = ({
           </div>
         )}
       </section>
+
+      {/* MODAL: EDITAR PESO E MEDIDAS */}
+      {isEditModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Editar peso e medidas corporais"
+          onClick={() => setIsEditModalOpen(false)}
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs p-4 flex items-center justify-center"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xl rounded-2xl bg-white dark:bg-[#151518] border border-[#E2E8F0] dark:border-[#26262B] shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+          >
+            <div className="px-5 py-4 border-b border-[#E2E8F0] dark:border-[#26262B] flex items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-extrabold text-[#0F172A] dark:text-white flex items-center gap-2">
+                  <Pencil className="w-4 h-4 text-[#FF6B00]" />
+                  <span>
+                    {editingId
+                      ? "Editar Peso e Medidas"
+                      : "Atualizar Peso e Medidas"}
+                  </span>
+                </h2>
+                <p className="text-xs text-[#475569] dark:text-[#A1A1AA] mt-0.5">
+                  Os gráficos, o peso do perfil e o histórico sincronizam automaticamente.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsEditModalOpen(false)}
+                aria-label="Fechar janela de edição"
+                className="min-h-[36px] min-w-[36px] rounded-lg bg-[#F8FAFC] dark:bg-[#0B0B0D] border border-[#E2E8F0] dark:border-[#26262B] text-[#475569] dark:text-[#A1A1AA] hover:text-[#0F172A] dark:hover:text-white inline-flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleSaveEditMeasurement}
+              className="p-5 overflow-y-auto space-y-4"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="edit-meas-date"
+                    className="block text-xs font-semibold text-[#475569] dark:text-[#A1A1AA] mb-1"
+                  >
+                    Data da avaliação *
+                  </label>
+                  <input
+                    id="edit-meas-date"
+                    type="date"
+                    required
+                    value={editDraft.date}
+                    onChange={(e) =>
+                      setEditDraft((prev) => ({ ...prev, date: e.target.value }))
+                    }
+                    className="w-full min-h-[44px] rounded-xl bg-[#F8FAFC] dark:bg-[#0B0B0D] border border-[#E2E8F0] dark:border-[#26262B] focus:border-[#FF6B00] focus:outline-none px-3 font-mono text-xs text-[#0F172A] dark:text-white"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="edit-meas-weight"
+                    className="block text-xs font-semibold text-[#475569] dark:text-[#A1A1AA] mb-1"
+                  >
+                    Peso Corporal (kg) *
+                  </label>
+                  <input
+                    id="edit-meas-weight"
+                    type="number"
+                    step="0.1"
+                    min={30}
+                    max={300}
+                    required
+                    value={editDraft.weightKg}
+                    onChange={(e) =>
+                      setEditDraft((prev) => ({
+                        ...prev,
+                        weightKg: e.target.value,
+                      }))
+                    }
+                    className="w-full min-h-[44px] rounded-xl bg-[#F8FAFC] dark:bg-[#0B0B0D] border border-[#E2E8F0] dark:border-[#26262B] focus:border-[#FF6B00] focus:outline-none px-3 font-mono text-sm font-bold tabular-nums text-[#0F172A] dark:text-white"
+                  />
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-[#E2E8F0] dark:border-[#26262B]">
+                <p className="text-xs font-semibold text-[#475569] dark:text-[#A1A1AA] mb-3">
+                  Circunferências corporais (cm) — deixe em branco se não mediu
+                </p>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  {(
+                    [
+                      { key: "neckCm", label: "Pescoço (cm)", placeholder: "40" },
+                      { key: "chestCm", label: "Peito (cm)", placeholder: "102" },
+                      { key: "waistCm", label: "Cintura (cm)", placeholder: "88" },
+                      { key: "abdomenCm", label: "Abdômen (cm)", placeholder: "94" },
+                      { key: "hipCm", label: "Quadril (cm)", placeholder: "104" },
+                      { key: "armRightCm", label: "Braço Dir. (cm)", placeholder: "37" },
+                      { key: "armLeftCm", label: "Braço Esq. (cm)", placeholder: "36.5" },
+                      { key: "thighRightCm", label: "Coxa Dir. (cm)", placeholder: "60" },
+                      { key: "thighLeftCm", label: "Coxa Esq. (cm)", placeholder: "59.5" },
+                      { key: "calfCm", label: "Panturrilha (cm)", placeholder: "39" },
+                    ] as const
+                  ).map((field) => (
+                    <div key={field.key}>
+                      <label
+                        htmlFor={`edit-meas-${field.key}`}
+                        className="block text-[11px] font-medium text-[#475569] dark:text-[#A1A1AA] mb-1"
+                      >
+                        {field.label}
+                      </label>
+                      <input
+                        id={`edit-meas-${field.key}`}
+                        type="number"
+                        step="0.5"
+                        min={0}
+                        value={editDraft[field.key]}
+                        onChange={(e) =>
+                          setEditDraft((prev) => ({
+                            ...prev,
+                            [field.key]: e.target.value,
+                          }))
+                        }
+                        placeholder={field.placeholder}
+                        className="w-full min-h-[42px] rounded-xl bg-[#F8FAFC] dark:bg-[#0B0B0D] border border-[#E2E8F0] dark:border-[#26262B] focus:border-[#FF6B00] focus:outline-none px-3 font-mono text-sm tabular-nums text-[#0F172A] dark:text-white placeholder:text-[#94A3B8] dark:placeholder:text-[#52525B]"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {editError && (
+                <div
+                  role="alert"
+                  className="rounded-xl bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/40 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-200"
+                >
+                  {editError}
+                </div>
+              )}
+
+              <div className="pt-2 border-t border-[#E2E8F0] dark:border-[#26262B] flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsEditModalOpen(false)}
+                  className="min-h-[42px] px-4 rounded-xl bg-[#F8FAFC] dark:bg-[#0B0B0D] border border-[#E2E8F0] dark:border-[#26262B] text-xs font-bold text-[#475569] dark:text-[#D4D4D8] hover:text-[#0F172A] dark:hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="min-h-[42px] px-5 rounded-xl bg-[#FF6B00] hover:bg-[#F97316] text-xs font-bold text-white inline-flex items-center gap-1.5 shadow-sm shadow-[#FF6B00]/20 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Check className="w-4 h-4" />
+                  <span>Salvar alterações</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

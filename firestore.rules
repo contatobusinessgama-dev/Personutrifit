@@ -627,7 +627,17 @@ service cloud.firestore {
           incoming().createdAt == request.time &&
           isAuthorizedUserProfile(userId);
 
-        allow update: if false;
+        allow update: if isOwner(userId) &&
+          isValidId(measurementId) &&
+          isValidBodyMeasurement(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'weightKg', 'neckCm', 'chestCm', 'waistCm', 'abdomenCm',
+            'hipCm', 'armRightCm', 'armLeftCm', 'thighRightCm', 'thighLeftCm',
+            'calfCm', 'armCm', 'thighCm', 'measuredAt'
+          ]) &&
+          isAuthorizedUserProfile(userId);
         allow delete: if isOwner(userId) && isValidId(measurementId) && isAuthorizedUserProfile(userId);
       }
 
