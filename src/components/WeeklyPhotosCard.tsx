@@ -23,6 +23,7 @@ import {
   ScanLine,
   SlidersHorizontal,
   Sparkles,
+  SplitSquareHorizontal,
   Target,
   Trash2,
   X,
@@ -62,6 +63,7 @@ import {
   getCircumferenceColor,
   IdealBodyOverlayConfig,
 } from "./AnnotatedProgressPhoto";
+import { DateComparisonSplitView } from "./DateComparisonSplitView";
 
 interface WeeklyPhotosCardProps {
   profile: StudentProfile;
@@ -300,8 +302,11 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
   // Lightbox modal state
   const [lightboxAngle, setLightboxAngle] = useState<PhotoAngle | null>(null);
 
-  // Comparison mode state
+  // Comparison mode state ("Comparativo de Datas")
   const [compareMode, setCompareMode] = useState(false);
+  const [compareLayout, setCompareLayout] = useState<"split" | "side-by-side">(
+    "split"
+  );
   const [compareAngle, setCompareAngle] = useState<PhotoAngle>("front");
   const [compareBeforeId, setCompareBeforeId] = useState<string>("");
   const [compareAfterId, setCompareAfterId] = useState<string>("");
@@ -573,10 +578,7 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
 
   // Keep compare dropdown IDs synchronized when records change
   useEffect(() => {
-    if (records.length < 2) {
-      setCompareMode(false);
-      return;
-    }
+    if (records.length === 0) return;
     const oldest = records[records.length - 1];
     const newest = records[0];
     setCompareBeforeId((prev) =>
@@ -1232,23 +1234,23 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {records.length >= 2 && (
-            <button
-              type="button"
-              onClick={() => {
-                setCompareMode((prev) => !prev);
-                setHighlightedKey(null);
-              }}
-              className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold border flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                compareMode
-                  ? "bg-[#0F172A] dark:bg-white text-white dark:text-[#0F172A] border-[#0F172A] dark:border-white"
-                  : "bg-[#F8FAFC] dark:bg-[#0B0B0D] text-[#0F172A] dark:text-white border-[#E2E8F0] dark:border-[#26262B] hover:border-[#FF6B00]/60"
-              }`}
-            >
-              <Columns2 className="w-3.5 h-3.5" />
-              <span>{compareMode ? "Voltar às 3 fotos" : "Comparar datas"}</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => {
+              setCompareMode((prev) => !prev);
+              setHighlightedKey(null);
+            }}
+            className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold border flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              compareMode
+                ? "bg-[#0F172A] dark:bg-white text-white dark:text-[#0F172A] border-[#0F172A] dark:border-white"
+                : "bg-[#F8FAFC] dark:bg-[#0B0B0D] text-[#0F172A] dark:text-white border-[#E2E8F0] dark:border-[#26262B] hover:border-[#FF6B00]/60"
+            }`}
+          >
+            <SplitSquareHorizontal className="w-3.5 h-3.5 text-[#FF6B00]" />
+            <span>
+              {compareMode ? "Voltar às 3 fotos" : "Comparativo de Datas"}
+            </span>
+          </button>
 
           <button
             type="button"
@@ -1324,9 +1326,41 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
             />
           ))}
         </div>
-      ) : compareMode && compareBefore && compareAfter ? (
+      ) : compareMode ? (
+        records.length < 2 || !compareBefore || !compareAfter ? (
+          <div className="p-8 sm:p-10 flex flex-col items-center justify-center text-center gap-3">
+            <div className="w-12 h-12 rounded-xl bg-[#FF6B00]/12 border border-[#FF6B00]/30 text-[#FF6B00] flex items-center justify-center">
+              <SplitSquareHorizontal className="w-6 h-6" />
+            </div>
+            <div className="space-y-1 max-w-md">
+              <h3 className="text-base font-extrabold text-[#0F172A] dark:text-white">
+                Comparativo de Datas (Sobreposição com Régua)
+              </h3>
+              <p className="text-xs sm:text-sm text-[#475569] dark:text-[#A1A1AA] leading-relaxed">
+                Você precisa de pelo menos duas datas cadastradas para sobrepor fotos no modo split-view e medir a evolução corporal na régua central.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => void handleCreateNewWeek()}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-[#FF6B00] hover:bg-[#F97316] text-xs font-bold text-white inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Criar segunda data / semana</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setCompareMode(false)}
+                className="min-h-[40px] px-4 py-2 rounded-xl border border-[#E2E8F0] dark:border-[#26262B] bg-[#F8FAFC] dark:bg-[#0B0B0D] text-xs font-bold text-[#0F172A] dark:text-white transition-colors cursor-pointer whitespace-nowrap"
+              >
+                Voltar às 3 fotos
+              </button>
+            </div>
+          </div>
+        ) : (
         <div className="p-5 sm:p-6 space-y-5">
-          {/* Comparison Controls */}
+          {/* Comparison Controls: Two Dates + Angle Selector */}
           <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
             <div className="md:col-span-4">
               <label
@@ -1395,29 +1429,52 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            {compareWeightDelta !== null ? (
-              <div className="text-xs text-[#475569] dark:text-[#A1A1AA] font-mono tabular-nums flex flex-wrap items-center gap-2">
-                <span>
-                  Evolução de {formatDateBr(compareBefore.date)} para{" "}
-                  {formatDateBr(compareAfter.date)}:
-                </span>
-                <strong
-                  className={
-                    compareWeightDelta <= 0
-                      ? "text-emerald-600 dark:text-emerald-400"
-                      : "text-[#FF6B00]"
-                  }
-                >
-                  {compareWeightDelta > 0 ? "+" : ""}
-                  {compareWeightDelta.toFixed(1)} kg
-                </strong>
-              </div>
-            ) : (
-              <div />
-            )}
+          {/* Layout Mode Switcher (Split-View Overlay vs Side-by-Side) + Overlay Toggles */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#F8FAFC] dark:bg-[#0B0B0D] border border-[#E2E8F0] dark:border-[#26262B]">
+              <button
+                type="button"
+                onClick={() => setCompareLayout("split")}
+                className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  compareLayout === "split"
+                    ? "bg-[#0F172A] dark:bg-white text-white dark:text-[#0F172A]"
+                    : "text-[#475569] dark:text-[#A1A1AA] hover:text-[#0F172A] dark:hover:text-white"
+                }`}
+              >
+                <SplitSquareHorizontal className="w-3.5 h-3.5" />
+                <span>Sobreposição (Split-View)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setCompareLayout("side-by-side")}
+                className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  compareLayout === "side-by-side"
+                    ? "bg-[#0F172A] dark:bg-white text-white dark:text-[#0F172A]"
+                    : "text-[#475569] dark:text-[#A1A1AA] hover:text-[#0F172A] dark:hover:text-white"
+                }`}
+              >
+                <Columns2 className="w-3.5 h-3.5" />
+                <span>Lado a Lado</span>
+              </button>
+            </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {compareWeightDelta !== null && (
+                <span className="text-xs text-[#475569] dark:text-[#A1A1AA] font-mono tabular-nums mr-1">
+                  Peso:{" "}
+                  <strong
+                    className={
+                      compareWeightDelta <= 0
+                        ? "text-emerald-600 dark:text-emerald-400"
+                        : "text-[#FF6B00]"
+                    }
+                  >
+                    {compareWeightDelta > 0 ? "+" : ""}
+                    {compareWeightDelta.toFixed(1)} kg
+                  </strong>
+                </span>
+              )}
+
               <button
                 type="button"
                 onClick={() => setShowIdealShadow((prev) => !prev)}
@@ -1459,164 +1516,208 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
             </div>
           </div>
 
-          {/* Side-by-side comparison frames with synchronized green ideal shadow & circumference traces */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {[
-              { tag: "Antes", rec: compareBefore },
-              { tag: "Depois", rec: compareAfter },
-            ].map(({ tag, rec }) => {
-              const imgSrc = rec.photos[compareAngle];
-              const angleLabel =
-                PHOTO_ANGLES.find((a) => a.key === compareAngle)?.label || "";
-              const traces = getTracesForAngle(rec, compareAngle);
-              return (
-                <div
-                  key={`${tag}_${rec.id}`}
-                  className="rounded-xl overflow-hidden border border-[#E2E8F0] dark:border-[#26262B] bg-[#0B0B0D]"
-                >
-                  <div className="px-4 py-2.5 border-b border-[#E2E8F0] dark:border-[#26262B] bg-white dark:bg-[#151518] flex items-center justify-between text-xs">
-                    <span className="font-bold text-[#0F172A] dark:text-white">
-                      {tag} · {rec.weekLabel}
+          {compareLayout === "split" ? (
+            <DateComparisonSplitView
+              beforeRecord={compareBefore}
+              afterRecord={compareAfter}
+              angle={compareAngle}
+              angleLabel={
+                PHOTO_ANGLES.find((a) => a.key === compareAngle)?.label || ""
+              }
+              heightCm={profile.heightCm}
+              beforeTraces={getTracesForAngle(compareBefore, compareAngle)}
+              afterTraces={getTracesForAngle(compareAfter, compareAngle)}
+              beforeUsingFallback={isAngleUsingFallback(
+                compareBefore,
+                compareAngle
+              )}
+              afterUsingFallback={isAngleUsingFallback(
+                compareAfter,
+                compareAngle
+              )}
+              showTraces={showTraces}
+              beforeIdealConfig={buildIdealConfig(
+                compareAngle,
+                compareBefore.weightKg
+              )}
+              afterIdealConfig={buildIdealConfig(
+                compareAngle,
+                compareAfter.weightKg
+              )}
+              edgeConfig={edgeConfig}
+              highlightedKey={highlightedKey}
+              onHighlightKey={setHighlightedKey}
+              circumferenceFields={CIRCUMFERENCE_FIELDS}
+              formatDateBr={formatDateBr}
+              formatShortDateBr={formatShortDateBr}
+              onSwapDates={() => {
+                setCompareBeforeId(compareAfter.id);
+                setCompareAfterId(compareBefore.id);
+              }}
+            />
+          ) : (
+            <>
+              {/* Side-by-side comparison frames with synchronized green ideal shadow & circumference traces */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {[
+                  { tag: "Antes", rec: compareBefore },
+                  { tag: "Depois", rec: compareAfter },
+                ].map(({ tag, rec }) => {
+                  const imgSrc = rec.photos[compareAngle];
+                  const angleLabel =
+                    PHOTO_ANGLES.find((a) => a.key === compareAngle)?.label || "";
+                  const traces = getTracesForAngle(rec, compareAngle);
+                  return (
+                    <div
+                      key={`${tag}_${rec.id}`}
+                      className="rounded-xl overflow-hidden border border-[#E2E8F0] dark:border-[#26262B] bg-[#0B0B0D]"
+                    >
+                      <div className="px-4 py-2.5 border-b border-[#E2E8F0] dark:border-[#26262B] bg-white dark:bg-[#151518] flex items-center justify-between text-xs">
+                        <span className="font-bold text-[#0F172A] dark:text-white">
+                          {tag} · {rec.weekLabel}
+                        </span>
+                        <span className="font-mono tabular-nums text-[#475569] dark:text-[#A1A1AA]">
+                          {formatDateBr(rec.date)}
+                          {rec.weightKg ? ` · ${rec.weightKg.toFixed(1)} kg` : ""}
+                        </span>
+                      </div>
+                      <div className="aspect-[3/4] max-h-[460px] w-full flex items-center justify-center bg-[#0B0B0D]">
+                        {imgSrc ? (
+                          <AnnotatedProgressPhoto
+                            src={imgSrc}
+                            alt={`${tag} - ${angleLabel} (${rec.weekLabel} - ${formatDateBr(
+                              rec.date
+                            )})`}
+                            traces={traces}
+                            usingFallbackTraces={isAngleUsingFallback(
+                              rec,
+                              compareAngle
+                            )}
+                            showTraces={showTraces}
+                            idealConfig={buildIdealConfig(
+                              compareAngle,
+                              rec.weightKg
+                            )}
+                            edgeConfig={edgeConfig}
+                            highlightedKey={highlightedKey}
+                            onSelectTrace={(key) =>
+                              setHighlightedKey((prev) =>
+                                prev === key ? null : key
+                              )
+                            }
+                            compact
+                          />
+                        ) : (
+                          <p className="text-xs text-[#A1A1AA] px-4 text-center">
+                            Sem foto de <strong>{angleLabel}</strong> cadastrada em{" "}
+                            {formatDateBr(rec.date)}.
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Side-by-side AI Circumference Evolution Table when both records have AI measurements */}
+              {compareBefore.aiMeasurements && compareAfter.aiMeasurements && (
+                <div className="rounded-xl border border-[#E2E8F0] dark:border-[#26262B] overflow-hidden">
+                  <div className="px-4 py-3 bg-[#F8FAFC] dark:bg-[#111114] border-b border-[#E2E8F0] dark:border-[#26262B] flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[#0F172A] dark:text-white flex items-center gap-1.5">
+                      <Ruler className="w-3.5 h-3.5 text-[#FF6B00]" />
+                      <span>
+                        Evolução das Circunferências por IA (clique para destacar o traço)
+                      </span>
                     </span>
-                    <span className="font-mono tabular-nums text-[#475569] dark:text-[#A1A1AA]">
-                      {formatDateBr(rec.date)}
-                      {rec.weightKg ? ` · ${rec.weightKg.toFixed(1)} kg` : ""}
+                    <span className="font-mono text-[11px] tabular-nums text-[#64748B] dark:text-[#A1A1AA]">
+                      {formatDateBr(compareBefore.date)} →{" "}
+                      {formatDateBr(compareAfter.date)}
                     </span>
                   </div>
-                  <div className="aspect-[3/4] max-h-[460px] w-full flex items-center justify-center bg-[#0B0B0D]">
-                    {imgSrc ? (
-                      <AnnotatedProgressPhoto
-                        src={imgSrc}
-                        alt={`${tag} - ${angleLabel} (${rec.weekLabel} - ${formatDateBr(
-                          rec.date
-                        )})`}
-                        traces={traces}
-                        usingFallbackTraces={isAngleUsingFallback(
-                          rec,
-                          compareAngle
-                        )}
-                        showTraces={showTraces}
-                        idealConfig={buildIdealConfig(
-                          compareAngle,
-                          rec.weightKg
-                        )}
-                        edgeConfig={edgeConfig}
-                        highlightedKey={highlightedKey}
-                        onSelectTrace={(key) =>
-                          setHighlightedKey((prev) =>
-                            prev === key ? null : key
-                          )
-                        }
-                        compact
-                      />
-                    ) : (
-                      <p className="text-xs text-[#A1A1AA] px-4 text-center">
-                        Sem foto de <strong>{angleLabel}</strong> cadastrada em{" "}
-                        {formatDateBr(rec.date)}.
-                      </p>
-                    )}
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-[#E2E8F0] dark:border-[#26262B] text-[#64748B] dark:text-[#A1A1AA]">
+                          <th className="py-2.5 px-4 font-semibold">Região</th>
+                          <th className="py-2.5 px-4 text-right font-semibold">
+                            Antes ({formatShortDateBr(compareBefore.date)})
+                          </th>
+                          <th className="py-2.5 px-4 text-right font-semibold">
+                            Depois ({formatShortDateBr(compareAfter.date)})
+                          </th>
+                          <th className="py-2.5 px-4 text-right font-semibold">
+                            Evolução
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#E2E8F0] dark:divide-[#26262B]">
+                        {CIRCUMFERENCE_FIELDS.map((field) => {
+                          const beforeVal = compareBefore.aiMeasurements![field.key];
+                          const afterVal = compareAfter.aiMeasurements![field.key];
+                          const delta = Number((afterVal - beforeVal).toFixed(1));
+                          const isPositiveChange = field.preferLower
+                            ? delta < 0
+                            : delta > 0;
+                          const isSelected = highlightedKey === field.key;
+                          const color = getCircumferenceColor(field.key);
+                          return (
+                            <tr
+                              key={field.key}
+                              onMouseEnter={() => setHighlightedKey(field.key)}
+                              onMouseLeave={() => setHighlightedKey(null)}
+                              onClick={() =>
+                                setHighlightedKey((prev) =>
+                                  prev === field.key ? null : field.key
+                                )
+                              }
+                              className={`cursor-pointer transition-colors ${
+                                isSelected
+                                  ? "bg-[#FF6B00]/10 dark:bg-[#FF6B00]/15"
+                                  : "hover:bg-[#F8FAFC] dark:hover:bg-[#1C1C21]"
+                              }`}
+                            >
+                              <td className="py-2 px-4 font-medium text-[#0F172A] dark:text-white">
+                                <span className="inline-flex items-center gap-2">
+                                  <span
+                                    aria-hidden="true"
+                                    className="w-2 h-2 rounded-full shrink-0"
+                                    style={{ backgroundColor: color }}
+                                  />
+                                  <span>{field.label}</span>
+                                </span>
+                              </td>
+                              <td className="py-2 px-4 text-right font-mono tabular-nums text-[#475569] dark:text-[#A1A1AA]">
+                                {beforeVal.toFixed(1)} cm
+                              </td>
+                              <td className="py-2 px-4 text-right font-mono font-semibold tabular-nums text-[#0F172A] dark:text-white">
+                                {afterVal.toFixed(1)} cm
+                              </td>
+                              <td
+                                className={`py-2 px-4 text-right font-mono font-bold tabular-nums ${
+                                  delta === 0
+                                    ? "text-[#64748B] dark:text-[#A1A1AA]"
+                                    : isPositiveChange
+                                    ? "text-emerald-600 dark:text-emerald-400"
+                                    : "text-[#FF6B00]"
+                                }`}
+                              >
+                                {delta > 0
+                                  ? `+${delta.toFixed(1)}`
+                                  : delta.toFixed(1)}{" "}
+                                cm
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
                   </div>
                 </div>
-              );
-            })}
-          </div>
-
-          {/* Side-by-side AI Circumference Evolution Table when both records have AI measurements */}
-          {compareBefore.aiMeasurements && compareAfter.aiMeasurements && (
-            <div className="rounded-xl border border-[#E2E8F0] dark:border-[#26262B] overflow-hidden">
-              <div className="px-4 py-3 bg-[#F8FAFC] dark:bg-[#111114] border-b border-[#E2E8F0] dark:border-[#26262B] flex items-center justify-between gap-2">
-                <span className="text-xs font-bold text-[#0F172A] dark:text-white flex items-center gap-1.5">
-                  <Ruler className="w-3.5 h-3.5 text-[#FF6B00]" />
-                  <span>
-                    Evolução das Circunferências por IA (clique para destacar o traço)
-                  </span>
-                </span>
-                <span className="font-mono text-[11px] tabular-nums text-[#64748B] dark:text-[#A1A1AA]">
-                  {formatDateBr(compareBefore.date)} →{" "}
-                  {formatDateBr(compareAfter.date)}
-                </span>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="border-b border-[#E2E8F0] dark:border-[#26262B] text-[#64748B] dark:text-[#A1A1AA]">
-                      <th className="py-2.5 px-4 font-semibold">Região</th>
-                      <th className="py-2.5 px-4 text-right font-semibold">
-                        Antes ({formatShortDateBr(compareBefore.date)})
-                      </th>
-                      <th className="py-2.5 px-4 text-right font-semibold">
-                        Depois ({formatShortDateBr(compareAfter.date)})
-                      </th>
-                      <th className="py-2.5 px-4 text-right font-semibold">
-                        Evolução
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#E2E8F0] dark:divide-[#26262B]">
-                    {CIRCUMFERENCE_FIELDS.map((field) => {
-                      const beforeVal = compareBefore.aiMeasurements![field.key];
-                      const afterVal = compareAfter.aiMeasurements![field.key];
-                      const delta = Number((afterVal - beforeVal).toFixed(1));
-                      const isPositiveChange = field.preferLower
-                        ? delta < 0
-                        : delta > 0;
-                      const isSelected = highlightedKey === field.key;
-                      const color = getCircumferenceColor(field.key);
-                      return (
-                        <tr
-                          key={field.key}
-                          onMouseEnter={() => setHighlightedKey(field.key)}
-                          onMouseLeave={() => setHighlightedKey(null)}
-                          onClick={() =>
-                            setHighlightedKey((prev) =>
-                              prev === field.key ? null : field.key
-                            )
-                          }
-                          className={`cursor-pointer transition-colors ${
-                            isSelected
-                              ? "bg-[#FF6B00]/10 dark:bg-[#FF6B00]/15"
-                              : "hover:bg-[#F8FAFC] dark:hover:bg-[#1C1C21]"
-                          }`}
-                        >
-                          <td className="py-2 px-4 font-medium text-[#0F172A] dark:text-white">
-                            <span className="inline-flex items-center gap-2">
-                              <span
-                                aria-hidden="true"
-                                className="w-2 h-2 rounded-full shrink-0"
-                                style={{ backgroundColor: color }}
-                              />
-                              <span>{field.label}</span>
-                            </span>
-                          </td>
-                          <td className="py-2 px-4 text-right font-mono tabular-nums text-[#475569] dark:text-[#A1A1AA]">
-                            {beforeVal.toFixed(1)} cm
-                          </td>
-                          <td className="py-2 px-4 text-right font-mono font-semibold tabular-nums text-[#0F172A] dark:text-white">
-                            {afterVal.toFixed(1)} cm
-                          </td>
-                          <td
-                            className={`py-2 px-4 text-right font-mono font-bold tabular-nums ${
-                              delta === 0
-                                ? "text-[#64748B] dark:text-[#A1A1AA]"
-                                : isPositiveChange
-                                ? "text-emerald-600 dark:text-emerald-400"
-                                : "text-[#FF6B00]"
-                            }`}
-                          >
-                            {delta > 0
-                              ? `+${delta.toFixed(1)}`
-                              : delta.toFixed(1)}{" "}
-                            cm
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+              )}
+            </>
           )}
         </div>
+        )
       ) : activeRecord ? (
         <div className="p-5 sm:p-6 space-y-5">
           {/* Date, Weight & Label Form with Explicit Save Date Action */}
