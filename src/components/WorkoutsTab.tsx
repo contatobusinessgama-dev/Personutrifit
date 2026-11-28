@@ -46,8 +46,13 @@ import {
 import { ExerciseCard } from "./ExerciseCard";
 import { ExerciseVisual } from "./ExerciseVisual";
 import { GoalSelector } from "./GoalSelector";
+import {
+  subscribeAppPreferences,
+  syncCloudPreferencePatch,
+} from "../lib/appPreferencesSync";
+import cardioBannerImg from "../assets/images/bianco_cardio_zone_1795053836665.jpg";
 
-const CARDIO_BANNER = "/src/assets/images/bianco_cardio_zone_1795053836665.jpg";
+const CARDIO_BANNER = cardioBannerImg;
 
 type SubTab = "combos" | "grupamentos" | "modalidades";
 
@@ -270,6 +275,11 @@ export const WorkoutsTab: React.FC<WorkoutsTabProps> = ({
   const [customExtrasByCombo, setCustomExtrasByCombo] = useState<
     Record<string, string[]>
   >(() => loadCustomComboExtras());
+  const skipCloudExtrasSyncRef = React.useRef(true);
+  const migratedExtrasRef = React.useRef(false);
+  const customExtrasRef = React.useRef(customExtrasByCombo);
+  customExtrasRef.current = customExtrasByCombo;
+
   const [showExtraPicker, setShowExtraPicker] = useState(false);
   const [extraPickerMuscle, setExtraPickerMuscle] = useState<MuscleGroupId>("costas");
 
@@ -278,6 +288,28 @@ export const WorkoutsTab: React.FC<WorkoutsTabProps> = ({
       setLocalExercisesPerWorkout(state.profile.exercisesPerWorkout);
     }
   }, [state.profile.exercisesPerWorkout]);
+
+  // Cross-device real-time sync for custom extra exercises per workout combo
+  useEffect(() => {
+    return subscribeAppPreferences((prefs) => {
+      if (prefs.customWorkoutExtras) {
+        const incomingJson = JSON.stringify(prefs.customWorkoutExtras);
+        if (incomingJson !== JSON.stringify(customExtrasRef.current)) {
+          skipCloudExtrasSyncRef.current = true;
+          setCustomExtrasByCombo(prefs.customWorkoutExtras);
+        }
+      } else if (
+        !migratedExtrasRef.current &&
+        Object.keys(customExtrasRef.current).length > 0
+      ) {
+        migratedExtrasRef.current = true;
+        syncCloudPreferencePatch(
+          { customWorkoutExtras: customExtrasRef.current },
+          { debounceKey: "customWorkoutExtras", debounceMs: 250 }
+        );
+      }
+    });
+  }, []);
 
   useEffect(() => {
     try {
@@ -288,6 +320,14 @@ export const WorkoutsTab: React.FC<WorkoutsTabProps> = ({
     } catch {
       // Ignore storage errors
     }
+    if (skipCloudExtrasSyncRef.current) {
+      skipCloudExtrasSyncRef.current = false;
+      return;
+    }
+    syncCloudPreferencePatch(
+      { customWorkoutExtras: customExtrasByCombo },
+      { debounceKey: "customWorkoutExtras", debounceMs: 350 }
+    );
   }, [customExtrasByCombo]);
 
   const targetExercisesPerWorkout = Math.max(

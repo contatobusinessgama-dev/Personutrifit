@@ -374,6 +374,28 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "weekLabel", "photoDate", "createdAt", "updatedAt"]
+    },
+    "UserAppPreferences": {
+      "title": "UserAppPreferences",
+      "description": "Preferências e dados complementares sincronizados em tempo real entre celular e computador (volume de exercícios por treino, lembrete de hidratação, máquinas trocadas, exercícios extras por treino, dicas técnicas IA, resumo semanal IA e lista de compras semanal).",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "exercisesPerWorkout": { "type": "integer" },
+        "waterReminder": { "type": "object" },
+        "swappedExercises": { "type": "object" },
+        "customWorkoutExtras": { "type": "object" },
+        "exerciseAiTips": { "type": "object" },
+        "weeklySummary": { "type": "object" },
+        "shoppingList": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -416,6 +438,10 @@
     "/users/{userId}/progressPhotos/{recordId}": {
       "schema": { "$ref": "#/entities/ProgressPhotoRecord" },
       "description": "Fotos de evolução semanal (Frente, Lado e Costas) e análise corporal IA sincronizadas entre dispositivos."
+    },
+    "/users/{userId}/appData/{docId}": {
+      "schema": { "$ref": "#/entities/UserAppPreferences" },
+      "description": "Preferências do app, volume de treino, lembrete de água, máquinas trocadas, extras, dicas IA, resumo semanal e lista de compras (documento 'preferences')."
     }
   }
 }

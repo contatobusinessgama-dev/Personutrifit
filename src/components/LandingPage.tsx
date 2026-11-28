@@ -23,9 +23,11 @@ import {
 } from "lucide-react";
 import { normalizeUsername } from "../lib/firestoreSync";
 import { ThemeToggleButton } from "./ErrorBoundary";
+import heroGymImg from "../assets/images/personal_nutri_fit_hero_banner_1795882875699.jpg";
+import cardioZoneImg from "../assets/images/bianco_cardio_zone_1795053836665.jpg";
 
-const HERO_GYM_IMG = "/src/assets/images/bianco_gym_hero_1795053835269.jpg";
-const CARDIO_ZONE_IMG = "/src/assets/images/bianco_cardio_zone_1795053836665.jpg";
+const HERO_GYM_IMG = heroGymImg;
+const CARDIO_ZONE_IMG = cardioZoneImg;
 
 interface LandingPageProps {
   authBusy: boolean;
@@ -334,7 +336,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           aria-label="Apresentação e acesso Personal Nutri Fit"
           className="relative overflow-hidden border-b border-[#E2E8F0] dark:border-[#26262B]/70"
         >
-          {/* Subtle atmospheric gym backdrop */}
+          {/* Atmospheric architectural gym hero backdrop */}
           {!heroImgErr && (
             <img
               src={HERO_GYM_IMG}
@@ -342,12 +344,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               aria-hidden="true"
               referrerPolicy="no-referrer"
               onError={() => setHeroImgErr(true)}
-              className="pointer-events-none absolute inset-0 w-full h-full object-cover object-center opacity-[0.06] dark:opacity-[0.14]"
+              className="pointer-events-none absolute inset-0 w-full h-full object-cover object-[70%_center] opacity-[0.13] dark:opacity-[0.34]"
             />
           )}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#F8FAFC]/85 via-[#F8FAFC]/92 to-[#F8FAFC] dark:from-[#0B0B0D]/80 dark:via-[#0B0B0D]/90 dark:to-[#0B0B0D]"
+            className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#F8FAFC]/80 via-[#F8FAFC]/88 to-[#F8FAFC] dark:from-[#0B0B0D]/68 dark:via-[#0B0B0D]/78 dark:to-[#0B0B0D]"
           />
           <div
             aria-hidden="true"

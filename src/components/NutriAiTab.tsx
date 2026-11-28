@@ -40,6 +40,10 @@ import {
 } from "../services/geminiService";
 import { AiStreamingFooter, AiTypingIndicator } from "./AiTypingIndicator";
 import { ACTIVITY_OPTIONS, DEFICIT_OPTIONS, getFirstName } from "../utils/metabolism";
+import {
+  subscribeAppPreferences,
+  syncCloudPreferencePatch,
+} from "../lib/appPreferencesSync";
 
 const NUTRI_QUICK_PROMPTS = [
   "Montar cardápio para secar rápido",
@@ -318,6 +322,8 @@ export const NutriAiTab: React.FC<NutriAiTabProps> = ({
   latestChatRef.current = state.nutriChat;
   const shoppingStoreRef = useRef<StoredShoppingList>(shoppingStore);
   shoppingStoreRef.current = shoppingStore;
+  const skipCloudShoppingSyncRef = useRef(true);
+  const migratedShoppingRef = useRef(false);
 
   const loading = loadingPhase !== "idle";
 
@@ -330,6 +336,40 @@ export const NutriAiTab: React.FC<NutriAiTabProps> = ({
     };
   }, []);
 
+  // Cross-device real-time sync for weekly shopping list & checked status
+  useEffect(() => {
+    return subscribeAppPreferences((prefs) => {
+      if (prefs.shoppingList) {
+        const incoming: StoredShoppingList = {
+          items: prefs.shoppingList.items.map((it) => ({
+            id: it.id,
+            name: it.name,
+            quantity: it.quantity,
+            category: normalizeCategory(it.category),
+            status: it.status === "ja_tenho" ? "ja_tenho" : "comprar",
+            ...(it.note ? { note: it.note } : {}),
+          })),
+          updatedAt: prefs.shoppingList.updatedAt,
+          sourceMessageId: prefs.shoppingList.sourceMessageId,
+          sourceLabel: prefs.shoppingList.sourceLabel,
+        };
+        if (JSON.stringify(incoming) !== JSON.stringify(shoppingStoreRef.current)) {
+          skipCloudShoppingSyncRef.current = true;
+          setShoppingStore(incoming);
+        }
+      } else if (
+        !migratedShoppingRef.current &&
+        shoppingStoreRef.current.items.length > 0
+      ) {
+        migratedShoppingRef.current = true;
+        syncCloudPreferencePatch(
+          { shoppingList: shoppingStoreRef.current },
+          { debounceKey: "shoppingList", debounceMs: 300 }
+        );
+      }
+    });
+  }, []);
+
   useEffect(() => {
     if (typeof window === "undefined") return;
     try {
@@ -340,6 +380,14 @@ export const NutriAiTab: React.FC<NutriAiTabProps> = ({
     } catch {
       // ignore storage quota errors
     }
+    if (skipCloudShoppingSyncRef.current) {
+      skipCloudShoppingSyncRef.current = false;
+      return;
+    }
+    syncCloudPreferencePatch(
+      { shoppingList: shoppingStore },
+      { debounceKey: "shoppingList", debounceMs: 400 }
+    );
   }, [shoppingStore]);
 
   useEffect(() => {

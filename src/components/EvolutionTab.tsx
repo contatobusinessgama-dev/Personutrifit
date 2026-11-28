@@ -425,6 +425,7 @@ export const EvolutionTab: React.FC<EvolutionTabProps> = ({
       {/* CARTÃO DE FOTOS DA EVOLUÇÃO SEMANAL: FRENTE, LADO E COSTAS + MEDIÇÃO IA */}
       <WeeklyPhotosCard
         profile={state.profile}
+        goals={state.goals}
         measurements={state.measurements}
         currentWeightKg={latestWeight}
         onAddMeasurement={onAddMeasurement}

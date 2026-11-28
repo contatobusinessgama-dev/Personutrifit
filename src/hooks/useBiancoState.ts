@@ -42,12 +42,18 @@ import {
   normalizeEmail,
   resolveAuthIdentifier,
   saveCloudWorkoutPlan,
+  subscribeCloudLiveCoreState,
   subscribeCloudUserAccess,
   updateCloudUserProfile,
   upsertCloudExerciseLoad,
   upsertDailyWaterLog,
   upsertNutritionProfile,
 } from "../lib/firestoreSync";
+import {
+  startCloudPreferencesSync,
+  stopCloudPreferencesSync,
+  syncCloudPreferencePatch,
+} from "../lib/appPreferencesSync";
 import {
   AccountAccessState,
   AchievementProgressItem,
@@ -720,6 +726,241 @@ export function useBiancoState(
     };
   }, [user, accountAccess.loaded]);
 
+  // Real-time cross-device cloud sync for authorized users:
+  // 1) Live listeners on profile, nutrition, today's water, and appData/preferences
+  // 2) Throttled full cloud refresh on tab visibility/focus/online (syncs workouts, loads, measurements, chats)
+  const isAuthorizedAccount = Boolean(
+    user &&
+      accountAccess.loaded &&
+      (accountAccess.status === "autorizado" || accountAccess.role === "admin")
+  );
+
+  useEffect(() => {
+    if (!user || !isAuthorizedAccount) {
+      stopCloudPreferencesSync();
+      return;
+    }
+
+    const uid = user.uid;
+    let cancelled = false;
+    let lastBackgroundRefreshAt = Date.now();
+    let migratedCorePrefs = false;
+
+    const stopCoreLive = subscribeCloudLiveCoreState(
+      uid,
+      getTodayIso(),
+      (update) => {
+        if (cancelled || auth.currentUser?.uid !== uid) return;
+        setState((prev) => {
+          let changed = false;
+          let nextProfile = prev.profile;
+          let nextGoals = prev.goals;
+          let nextActiveComboId = prev.activeComboId;
+          let nextWater = prev.water;
+
+          if (update.profilePatch) {
+            for (const [k, v] of Object.entries(update.profilePatch)) {
+              if (
+                v !== undefined &&
+                (prev.profile as unknown as Record<string, unknown>)[k] !== v
+              ) {
+                if (nextProfile === prev.profile) {
+                  nextProfile = { ...prev.profile };
+                }
+                (nextProfile as unknown as Record<string, unknown>)[k] = v;
+                changed = true;
+              }
+            }
+          }
+
+          if (update.goalsPatch) {
+            if (
+              update.goalsPatch.primary !== undefined &&
+              update.goalsPatch.primary !== prev.goals.primary
+            ) {
+              nextGoals = { ...nextGoals, primary: update.goalsPatch.primary };
+              changed = true;
+            }
+            if (
+              update.goalsPatch.customNote !== undefined &&
+              update.goalsPatch.customNote !== prev.goals.customNote
+            ) {
+              nextGoals = { ...nextGoals, customNote: update.goalsPatch.customNote };
+              changed = true;
+            }
+            if (
+              update.goalsPatch.focuses !== undefined &&
+              JSON.stringify(update.goalsPatch.focuses) !==
+                JSON.stringify(prev.goals.focuses)
+            ) {
+              nextGoals = { ...nextGoals, focuses: update.goalsPatch.focuses };
+              changed = true;
+            }
+          }
+
+          if (
+            update.activeComboId &&
+            update.activeComboId !== prev.activeComboId
+          ) {
+            nextActiveComboId = update.activeComboId;
+            changed = true;
+          }
+
+          if (
+            update.water &&
+            (update.water.date !== prev.water.date ||
+              update.water.consumedMl !== prev.water.consumedMl)
+          ) {
+            nextWater = update.water;
+            changed = true;
+          }
+
+          if (!changed) return prev;
+          return {
+            ...prev,
+            profile: nextProfile,
+            goals: nextGoals,
+            activeComboId: nextActiveComboId,
+            water: nextWater,
+          };
+        });
+      },
+      (err) => {
+        console.warn("[Personal Nutri Fit Sync] Live core listener:", err);
+      }
+    );
+
+    const stopPrefsLive = startCloudPreferencesSync(uid, (prefs, exists) => {
+      if (cancelled || auth.currentUser?.uid !== uid) return;
+
+      // One-time migration of existing local preferences when appData/preferences is first created
+      if (!exists && !migratedCorePrefs) {
+        migratedCorePrefs = true;
+        const local = stateRef.current;
+        const initialPatch: Record<string, unknown> = {
+          waterReminder: {
+            enabled: local.waterReminder.enabled,
+            intervalMin: local.waterReminder.intervalMin,
+            startHour: local.waterReminder.startHour,
+            endHour: local.waterReminder.endHour,
+            soundEnabled: local.waterReminder.soundEnabled,
+            browserNotificationEnabled: local.waterReminder.browserNotificationEnabled,
+          },
+        };
+        if (typeof local.profile.exercisesPerWorkout === "number") {
+          initialPatch.exercisesPerWorkout = local.profile.exercisesPerWorkout;
+        }
+        if (Object.keys(local.swappedExercises || {}).length > 0) {
+          initialPatch.swappedExercises = local.swappedExercises;
+        }
+        syncCloudPreferencePatch(initialPatch, {
+          debounceKey: "core_prefs_migrate",
+          debounceMs: 200,
+        });
+        return;
+      }
+
+      setState((prev) => {
+        let changed = false;
+        let nextProfile = prev.profile;
+        let nextWaterReminder = prev.waterReminder;
+        let nextSwapped = prev.swappedExercises;
+
+        if (
+          typeof prefs.exercisesPerWorkout === "number" &&
+          prefs.exercisesPerWorkout !== prev.profile.exercisesPerWorkout
+        ) {
+          nextProfile = {
+            ...prev.profile,
+            exercisesPerWorkout: prefs.exercisesPerWorkout,
+          };
+          changed = true;
+        }
+
+        if (prefs.waterReminder) {
+          const r = prefs.waterReminder;
+          if (
+            r.enabled !== prev.waterReminder.enabled ||
+            r.intervalMin !== prev.waterReminder.intervalMin ||
+            r.startHour !== prev.waterReminder.startHour ||
+            r.endHour !== prev.waterReminder.endHour ||
+            r.soundEnabled !== prev.waterReminder.soundEnabled ||
+            r.browserNotificationEnabled !==
+              prev.waterReminder.browserNotificationEnabled
+          ) {
+            nextWaterReminder = sanitizeWaterReminder({
+              ...r,
+              lastRemindedAt: prev.waterReminder.lastRemindedAt,
+            });
+            changed = true;
+          }
+        }
+
+        if (
+          prefs.swappedExercises &&
+          JSON.stringify(prefs.swappedExercises) !==
+            JSON.stringify(prev.swappedExercises)
+        ) {
+          nextSwapped = prefs.swappedExercises;
+          changed = true;
+        }
+
+        if (!changed) return prev;
+        return {
+          ...prev,
+          profile: nextProfile,
+          waterReminder: nextWaterReminder,
+          swappedExercises: nextSwapped,
+        };
+      });
+    });
+
+    const triggerBackgroundRefresh = () => {
+      if (cancelled || auth.currentUser?.uid !== uid || !cloudReadyRef.current) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      const now = Date.now();
+      if (now - lastBackgroundRefreshAt < 15000) return;
+      lastBackgroundRefreshAt = now;
+
+      void loadCloudUserState(uid, getTodayIso(), stateRef.current)
+        .then((cloudPatch) => {
+          if (cancelled || auth.currentUser?.uid !== uid) return;
+          if (Object.keys(cloudPatch).length === 0) return;
+          if (announcedBadgesRef.current && cloudPatch.unlockedBadges) {
+            for (const badgeId of Object.keys(cloudPatch.unlockedBadges)) {
+              announcedBadgesRef.current.add(badgeId);
+            }
+          }
+          setState((prev) => ({
+            ...prev,
+            ...cloudPatch,
+          }));
+        })
+        .catch(() => {
+          // Ignore transient offline refresh errors
+        });
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") {
+        triggerBackgroundRefresh();
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibility);
+    window.addEventListener("focus", triggerBackgroundRefresh);
+    window.addEventListener("online", triggerBackgroundRefresh);
+
+    return () => {
+      cancelled = true;
+      stopCoreLive();
+      stopPrefsLive();
+      document.removeEventListener("visibilitychange", handleVisibility);
+      window.removeEventListener("focus", triggerBackgroundRefresh);
+      window.removeEventListener("online", triggerBackgroundRefresh);
+    };
+  }, [user, isAuthorizedAccount]);
+
   const refreshAccountAccess = useCallback(async (): Promise<{
     status: UserAccessStatus;
     role: UserRole;
@@ -1236,6 +1477,7 @@ export function useBiancoState(
     // Invalidate any in-flight Firestore hydration and cancel debounced writes before signing out
     authSyncGenerationRef.current += 1;
     cloudReadyRef.current = false;
+    stopCloudPreferencesSync();
     if (profileSyncTimerRef.current) {
       window.clearTimeout(profileSyncTimerRef.current);
       profileSyncTimerRef.current = null;
@@ -1368,6 +1610,16 @@ export function useBiancoState(
       setState((prev) => {
         const nextProfile = { ...prev.profile, ...patch };
         scheduleProfileAndNutritionSync(nextProfile, prev.goals, prev.activeComboId);
+        if (
+          typeof patch.exercisesPerWorkout === "number" &&
+          auth.currentUser?.uid &&
+          cloudReadyRef.current
+        ) {
+          syncCloudPreferencePatch(
+            { exercisesPerWorkout: patch.exercisesPerWorkout },
+            { debounceKey: "exercisesPerWorkout", debounceMs: 250 }
+          );
+        }
         return {
           ...prev,
           profile: nextProfile,
@@ -1427,13 +1679,40 @@ export function useBiancoState(
 
   const updateWaterReminder = useCallback(
     (patch: Partial<WaterReminderSettings>) => {
-      setState((prev) => ({
-        ...prev,
-        waterReminder: sanitizeWaterReminder({
+      const hasSyncableSetting =
+        patch.enabled !== undefined ||
+        patch.intervalMin !== undefined ||
+        patch.startHour !== undefined ||
+        patch.endHour !== undefined ||
+        patch.soundEnabled !== undefined ||
+        patch.browserNotificationEnabled !== undefined;
+
+      setState((prev) => {
+        const nextReminder = sanitizeWaterReminder({
           ...prev.waterReminder,
           ...patch,
-        }),
-      }));
+        });
+        if (hasSyncableSetting && auth.currentUser?.uid && cloudReadyRef.current) {
+          syncCloudPreferencePatch(
+            {
+              waterReminder: {
+                enabled: nextReminder.enabled,
+                intervalMin: nextReminder.intervalMin,
+                startHour: nextReminder.startHour,
+                endHour: nextReminder.endHour,
+                soundEnabled: nextReminder.soundEnabled,
+                browserNotificationEnabled:
+                  nextReminder.browserNotificationEnabled,
+              },
+            },
+            { debounceKey: "waterReminder", debounceMs: 300 }
+          );
+        }
+        return {
+          ...prev,
+          waterReminder: nextReminder,
+        };
+      });
     },
     []
   );
@@ -1543,12 +1822,20 @@ export function useBiancoState(
       const currIdx = cycle.indexOf(currentDisplayId);
       const nextId = cycle[(currIdx + 1) % cycle.length];
 
+      const nextSwapped = {
+        ...prev.swappedExercises,
+        [originalId]: nextId,
+      };
+      if (auth.currentUser?.uid && cloudReadyRef.current) {
+        syncCloudPreferencePatch(
+          { swappedExercises: nextSwapped },
+          { debounceKey: "swappedExercises", debounceMs: 300 }
+        );
+      }
+
       return {
         ...prev,
-        swappedExercises: {
-          ...prev.swappedExercises,
-          [originalId]: nextId,
-        },
+        swappedExercises: nextSwapped,
       };
     });
   }, []);

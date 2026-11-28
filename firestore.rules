@@ -374,6 +374,62 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidWaterReminderPref(rem) {
+      return rem is map &&
+        rem.keys().hasAll(['enabled', 'intervalMin', 'startHour', 'endHour', 'soundEnabled', 'browserNotificationEnabled']) &&
+        rem.keys().hasOnly(['enabled', 'intervalMin', 'startHour', 'endHour', 'soundEnabled', 'browserNotificationEnabled']) &&
+        rem.enabled is bool &&
+        rem.intervalMin in [30, 45, 60, 90, 120] &&
+        rem.startHour is int && rem.startHour >= 0 && rem.startHour <= 23 &&
+        rem.endHour is int && rem.endHour >= 0 && rem.endHour <= 23 &&
+        rem.soundEnabled is bool &&
+        rem.browserNotificationEnabled is bool;
+    }
+
+    function isValidWeeklySummaryPref(sum) {
+      return sum is map &&
+        sum.keys().hasAll(['content', 'generatedAt', 'workoutCount', 'volumeKg']) &&
+        sum.keys().hasOnly(['content', 'generatedAt', 'workoutCount', 'volumeKg']) &&
+        sum.content is string && sum.content.size() >= 1 && sum.content.size() <= 12000 &&
+        sum.generatedAt is string && sum.generatedAt.size() >= 10 && sum.generatedAt.size() <= 40 &&
+        sum.workoutCount is int && sum.workoutCount >= 0 && sum.workoutCount <= 100 &&
+        sum.volumeKg is number && sum.volumeKg >= 0 && sum.volumeKg <= 10000000;
+    }
+
+    function isValidShoppingListPref(shop) {
+      return shop is map &&
+        shop.keys().hasAll(['items', 'updatedAt', 'sourceLabel']) &&
+        shop.keys().hasOnly(['items', 'updatedAt', 'sourceMessageId', 'sourceLabel']) &&
+        shop.items is list && shop.items.size() <= 80 &&
+        (shop.items.size() == 0 || (
+          shop.items[0] is map &&
+          shop.items[0].keys().hasAll(['id', 'name', 'quantity', 'category', 'status']) &&
+          shop.items[0].keys().hasOnly(['id', 'name', 'quantity', 'category', 'status', 'note'])
+        )) &&
+        shop.updatedAt is string && shop.updatedAt.size() <= 40 &&
+        (!('sourceMessageId' in shop) || shop.sourceMessageId == null || (shop.sourceMessageId is string && shop.sourceMessageId.size() <= 120)) &&
+        shop.sourceLabel is string && shop.sourceLabel.size() <= 160;
+    }
+
+    function isValidAppPreferences(data) {
+      return data.keys().hasAll(['userId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'userId', 'exercisesPerWorkout', 'waterReminder', 'swappedExercises',
+          'customWorkoutExtras', 'exerciseAiTips', 'weeklySummary', 'shoppingList',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.userId is string && isValidId(data.userId) && data.userId == request.auth.uid &&
+        (!('exercisesPerWorkout' in data) || (data.exercisesPerWorkout is int && data.exercisesPerWorkout >= 6 && data.exercisesPerWorkout <= 12)) &&
+        (!('waterReminder' in data) || isValidWaterReminderPref(data.waterReminder)) &&
+        (!('swappedExercises' in data) || (data.swappedExercises is map && data.swappedExercises.size() <= 50)) &&
+        (!('customWorkoutExtras' in data) || (data.customWorkoutExtras is map && data.customWorkoutExtras.size() <= 20)) &&
+        (!('exerciseAiTips' in data) || (data.exerciseAiTips is map && data.exerciseAiTips.size() <= 60)) &&
+        (!('weeklySummary' in data) || isValidWeeklySummaryPref(data.weeklySummary)) &&
+        (!('shoppingList' in data) || isValidShoppingListPref(data.shoppingList)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // ==================== USER PROFILE & SUBCOLLECTIONS ====================
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
@@ -632,6 +688,34 @@ service cloud.firestore {
           isAuthorizedUserProfile(userId);
 
         allow delete: if isOwner(userId) && isValidId(recordId) && isAuthorizedUserProfile(userId);
+      }
+
+      // 10. App Preferences & Extended Sync State (single doc 'preferences')
+      match /appData/{docId} {
+        allow get: if isOwner(userId) && docId == 'preferences' && isAuthorizedUserProfile(userId);
+        allow list: if false;
+
+        allow create: if isOwner(userId) &&
+          docId == 'preferences' &&
+          isValidAppPreferences(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isAuthorizedUserProfile(userId);
+
+        allow update: if isOwner(userId) &&
+          docId == 'preferences' &&
+          isValidAppPreferences(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'exercisesPerWorkout', 'waterReminder', 'swappedExercises',
+            'customWorkoutExtras', 'exerciseAiTips', 'weeklySummary',
+            'shoppingList', 'updatedAt'
+          ]) &&
+          isAuthorizedUserProfile(userId);
+
+        allow delete: if false;
       }
     }
   }

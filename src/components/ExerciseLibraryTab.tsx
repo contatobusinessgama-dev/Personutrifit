@@ -35,6 +35,10 @@ import {
   getAiToastNotification,
   isAbortedAiError,
 } from "../services/geminiService";
+import {
+  subscribeAppPreferences,
+  syncCloudPreferencePatch,
+} from "../lib/appPreferencesSync";
 
 const EXERCISE_TIPS_STORAGE_KEY = "personal_nutri_fit_exercise_ai_tips_v1";
 
@@ -132,6 +136,10 @@ export const ExerciseLibraryTab: React.FC<ExerciseLibraryTabProps> = ({
 
   const mountedRef = useRef(true);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const skipCloudTipsSyncRef = useRef(true);
+  const migratedTipsRef = useRef(false);
+  const tipsMapRef = useRef<StoredTipsMap>(tipsMap);
+  tipsMapRef.current = tipsMap;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -141,8 +149,38 @@ export const ExerciseLibraryTab: React.FC<ExerciseLibraryTabProps> = ({
     };
   }, []);
 
+  // Cross-device real-time sync for saved Personal IA exercise tips
+  useEffect(() => {
+    return subscribeAppPreferences((prefs) => {
+      if (prefs.exerciseAiTips) {
+        const incomingJson = JSON.stringify(prefs.exerciseAiTips);
+        if (incomingJson !== JSON.stringify(tipsMapRef.current)) {
+          skipCloudTipsSyncRef.current = true;
+          setTipsMap(prefs.exerciseAiTips);
+        }
+      } else if (
+        !migratedTipsRef.current &&
+        Object.keys(tipsMapRef.current).length > 0
+      ) {
+        migratedTipsRef.current = true;
+        syncCloudPreferencePatch(
+          { exerciseAiTips: tipsMapRef.current },
+          { debounceKey: "exerciseAiTips", debounceMs: 300 }
+        );
+      }
+    });
+  }, []);
+
   useEffect(() => {
     saveStoredTips(tipsMap);
+    if (skipCloudTipsSyncRef.current) {
+      skipCloudTipsSyncRef.current = false;
+      return;
+    }
+    syncCloudPreferencePatch(
+      { exerciseAiTips: tipsMap },
+      { debounceKey: "exerciseAiTips", debounceMs: 450 }
+    );
   }, [tipsMap]);
 
   const filledTipsCount = useMemo(

@@ -38,6 +38,8 @@ import {
   TrainingLevel,
   UserAccessStatus,
   UserRole,
+  WaterReminderIntervalMin,
+  WaterReminderSettings,
   WeeklyFrequency,
 } from "../types";
 import { auth, db, handleFirestoreError, OperationType } from "./firebase";
@@ -1038,6 +1040,9 @@ export async function loadCloudUserState(
   let nutriChat = baseState.nutriChat;
   const unlockedBadges: Record<string, string> = { ...(baseState.unlockedBadges || {}) };
 
+  let waterReminder = baseState.waterReminder;
+  let swappedExercises = baseState.swappedExercises;
+
   const safeRun = async <T,>(
     operation: OperationType,
     path: string,
@@ -1063,6 +1068,7 @@ export async function loadCloudUserState(
     measSnap,
     chatSnap,
     achSnap,
+    prefsSnap,
   ] = await Promise.all([
     safeRun(OperationType.GET, `users/${uid}`, () => getDoc(doc(db, "users", uid))),
     safeRun(OperationType.GET, `users/${uid}/nutrition/profile`, () =>
@@ -1106,6 +1112,9 @@ export async function loadCloudUserState(
       getDocs(
         query(collection(db, "users", uid, "achievements"), where("userId", "==", uid))
       )
+    ),
+    safeRun(OperationType.GET, `users/${uid}/appData/preferences`, () =>
+      getDoc(doc(db, "users", uid, "appData", "preferences"))
     ),
   ]);
 
@@ -1233,18 +1242,23 @@ export async function loadCloudUserState(
       .map(({ _ts: _unused, ...rest }) => rest);
   }
 
-  // 6. Exercise Loads
+  // 6. Exercise Loads (preserve active checked sets in current session)
   if (loadsSnap) {
     loadsSnap.docs.forEach((docSnap) => {
       const d = docSnap.data();
       const exId = docSnap.id;
       const setsCount = clampInt(Number(d.sets || 3), 1, 8);
+      const prevCompleted = exerciseLogs[exId]?.completedSets;
+      const completedSets =
+        Array.isArray(prevCompleted) && prevCompleted.length === setsCount
+          ? prevCompleted
+          : Array(setsCount).fill(false);
       exerciseLogs[exId] = {
         sets: setsCount,
         reps: String(d.reps || "10-12"),
         weightKg: Number(d.weightKg || 0),
         lastWeightKg: Number(d.lastWeightKg || 0),
-        completedSets: Array(setsCount).fill(false),
+        completedSets,
       };
     });
   }
@@ -1319,11 +1333,32 @@ export async function loadCloudUserState(
     });
   }
 
+  // 10. App Preferences (exercisesPerWorkout, waterReminder, swappedExercises)
+  if (prefsSnap && prefsSnap.exists()) {
+    const parsedPrefs = mapCloudDocToAppPreferences(
+      prefsSnap.data() as Record<string, unknown>
+    );
+    if (typeof parsedPrefs.exercisesPerWorkout === "number") {
+      nextProfile.exercisesPerWorkout = parsedPrefs.exercisesPerWorkout;
+    }
+    if (parsedPrefs.waterReminder) {
+      waterReminder = {
+        ...parsedPrefs.waterReminder,
+        lastRemindedAt: baseState.waterReminder.lastRemindedAt,
+      };
+    }
+    if (parsedPrefs.swappedExercises) {
+      swappedExercises = parsedPrefs.swappedExercises;
+    }
+  }
+
   return {
     profile: nextProfile,
     goals: nextGoals,
     activeComboId,
     water,
+    waterReminder,
+    swappedExercises,
     savedPlan,
     workoutHistory,
     exerciseLogs,
@@ -1703,4 +1738,501 @@ export async function deleteCloudProgressPhotoRecord(
     handleFirestoreError(error, OperationType.DELETE, docPath);
   }
 }
+
+// ==================== FULL-APP CROSS-DEVICE PREFERENCES & LIVE SYNC ====================
+
+export interface CloudWaterReminderPref {
+  enabled: boolean;
+  intervalMin: WaterReminderIntervalMin;
+  startHour: number;
+  endHour: number;
+  soundEnabled: boolean;
+  browserNotificationEnabled: boolean;
+}
+
+export interface CloudExerciseTipEntry {
+  content: string;
+  updatedAt: string;
+  source: "ai" | "manual";
+}
+
+export interface CloudWeeklySummaryPref {
+  content: string;
+  generatedAt: string;
+  workoutCount: number;
+  volumeKg: number;
+}
+
+export interface CloudShoppingListItem {
+  id: string;
+  name: string;
+  quantity: string;
+  category: string;
+  status: "comprar" | "ja_tenho";
+  note?: string;
+}
+
+export interface CloudShoppingListPref {
+  items: CloudShoppingListItem[];
+  updatedAt: string;
+  sourceMessageId: string | null;
+  sourceLabel: string;
+}
+
+export interface CloudAppPreferences {
+  exercisesPerWorkout?: number;
+  waterReminder?: CloudWaterReminderPref;
+  swappedExercises?: Record<string, string>;
+  customWorkoutExtras?: Record<string, string[]>;
+  exerciseAiTips?: Record<string, CloudExerciseTipEntry>;
+  weeklySummary?: CloudWeeklySummaryPref;
+  shoppingList?: CloudShoppingListPref;
+}
+
+const VALID_WATER_INTERVALS: WaterReminderIntervalMin[] = [30, 45, 60, 90, 120];
+
+function sanitizeWaterReminderForCloud(
+  raw?: Partial<WaterReminderSettings | CloudWaterReminderPref> | null
+): CloudWaterReminderPref | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const intervalRaw = Number(raw.intervalMin);
+  const intervalMin: WaterReminderIntervalMin = VALID_WATER_INTERVALS.includes(
+    intervalRaw as WaterReminderIntervalMin
+  )
+    ? (intervalRaw as WaterReminderIntervalMin)
+    : 60;
+  return {
+    enabled: Boolean(raw.enabled),
+    intervalMin,
+    startHour: clampInt(Number(raw.startHour ?? 8), 0, 23),
+    endHour: clampInt(Number(raw.endHour ?? 22), 0, 23),
+    soundEnabled: raw.soundEnabled !== false,
+    browserNotificationEnabled: Boolean(raw.browserNotificationEnabled),
+  };
+}
+
+function sanitizeSwappedExercisesForCloud(
+  raw?: Record<string, string> | null
+): Record<string, string> | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const clean: Record<string, string> = {};
+  let count = 0;
+  for (const [key, val] of Object.entries(raw)) {
+    if (count >= 50) break;
+    if (typeof val !== "string" || !key.trim() || !val.trim()) continue;
+    const safeKey = sanitizeId(key, "ex").slice(0, 64);
+    const safeVal = sanitizeId(val, "ex").slice(0, 64);
+    clean[safeKey] = safeVal;
+    count += 1;
+  }
+  return clean;
+}
+
+function sanitizeCustomWorkoutExtrasForCloud(
+  raw?: Record<string, string[]> | null
+): Record<string, string[]> | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const clean: Record<string, string[]> = {};
+  let count = 0;
+  for (const [comboId, list] of Object.entries(raw)) {
+    if (count >= 20) break;
+    if (!Array.isArray(list)) continue;
+    const safeCombo = sanitizeId(comboId, "combo").slice(0, 64);
+    const safeIds = Array.from(
+      new Set(
+        list
+          .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+          .map((item) => sanitizeId(item, "ex").slice(0, 64))
+      )
+    ).slice(0, 12);
+    clean[safeCombo] = safeIds;
+    count += 1;
+  }
+  return clean;
+}
+
+function sanitizeExerciseAiTipsForCloud(
+  raw?: Record<string, CloudExerciseTipEntry> | null
+): Record<string, CloudExerciseTipEntry> | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const clean: Record<string, CloudExerciseTipEntry> = {};
+  let count = 0;
+  for (const [exId, entry] of Object.entries(raw)) {
+    if (count >= 60) break;
+    if (!entry || typeof entry !== "object") continue;
+    const content = clampStr(String(entry.content || ""), 2500);
+    if (!content) continue;
+    const safeExId = sanitizeId(exId, "ex").slice(0, 64);
+    clean[safeExId] = {
+      content,
+      updatedAt: clampStr(
+        String(entry.updatedAt || new Date().toISOString()),
+        40,
+        new Date().toISOString()
+      ),
+      source: entry.source === "manual" ? "manual" : "ai",
+    };
+    count += 1;
+  }
+  return clean;
+}
+
+function sanitizeWeeklySummaryForCloud(
+  raw?: CloudWeeklySummaryPref | null
+): CloudWeeklySummaryPref | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const content = clampStr(String(raw.content || ""), 12000);
+  if (!content) return undefined;
+  return {
+    content,
+    generatedAt: clampStr(
+      String(raw.generatedAt || new Date().toISOString()),
+      40,
+      new Date().toISOString()
+    ),
+    workoutCount: clampInt(Number(raw.workoutCount || 0), 0, 100),
+    volumeKg: clampNum(Number(raw.volumeKg || 0), 0, 10000000),
+  };
+}
+
+function sanitizeShoppingListForCloud(
+  raw?: CloudShoppingListPref | null
+): CloudShoppingListPref | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const rawItems = Array.isArray(raw.items) ? raw.items : [];
+  const items: CloudShoppingListItem[] = [];
+  for (const it of rawItems) {
+    if (items.length >= 80) break;
+    if (!it || typeof it !== "object") continue;
+    const name = clampStr(String(it.name || ""), 120);
+    if (!name) continue;
+    const item: CloudShoppingListItem = {
+      id: sanitizeId(String(it.id || `shop_${items.length}`), "shop").slice(0, 80),
+      name,
+      quantity: clampStr(String(it.quantity || "1 porção"), 80, "1 porção"),
+      category: clampStr(String(it.category || "Temperos & Extras"), 60, "Temperos & Extras"),
+      status: it.status === "ja_tenho" ? "ja_tenho" : "comprar",
+    };
+    const note = clampStr(String(it.note || ""), 160);
+    if (note) item.note = note;
+    items.push(item);
+  }
+  return {
+    items,
+    updatedAt: clampStr(String(raw.updatedAt || ""), 40),
+    sourceMessageId:
+      typeof raw.sourceMessageId === "string" && raw.sourceMessageId.trim()
+        ? clampStr(raw.sourceMessageId, 120)
+        : null,
+    sourceLabel: clampStr(String(raw.sourceLabel || ""), 160),
+  };
+}
+
+export function mapCloudDocToAppPreferences(
+  d: Record<string, unknown>
+): CloudAppPreferences {
+  const result: CloudAppPreferences = {};
+  if (
+    typeof d.exercisesPerWorkout === "number" &&
+    Number.isFinite(d.exercisesPerWorkout) &&
+    d.exercisesPerWorkout >= 6 &&
+    d.exercisesPerWorkout <= 12
+  ) {
+    result.exercisesPerWorkout = Math.round(d.exercisesPerWorkout);
+  }
+  if (d.waterReminder && typeof d.waterReminder === "object") {
+    result.waterReminder = sanitizeWaterReminderForCloud(
+      d.waterReminder as Partial<CloudWaterReminderPref>
+    );
+  }
+  if (d.swappedExercises && typeof d.swappedExercises === "object") {
+    result.swappedExercises = sanitizeSwappedExercisesForCloud(
+      d.swappedExercises as Record<string, string>
+    );
+  }
+  if (d.customWorkoutExtras && typeof d.customWorkoutExtras === "object") {
+    result.customWorkoutExtras = sanitizeCustomWorkoutExtrasForCloud(
+      d.customWorkoutExtras as Record<string, string[]>
+    );
+  }
+  if (d.exerciseAiTips && typeof d.exerciseAiTips === "object") {
+    result.exerciseAiTips = sanitizeExerciseAiTipsForCloud(
+      d.exerciseAiTips as Record<string, CloudExerciseTipEntry>
+    );
+  }
+  if (d.weeklySummary && typeof d.weeklySummary === "object") {
+    result.weeklySummary = sanitizeWeeklySummaryForCloud(
+      d.weeklySummary as CloudWeeklySummaryPref
+    );
+  }
+  if (d.shoppingList && typeof d.shoppingList === "object") {
+    result.shoppingList = sanitizeShoppingListForCloud(
+      d.shoppingList as CloudShoppingListPref
+    );
+  }
+  return result;
+}
+
+const prefsWriteQueue = new Map<string, Promise<void>>();
+
+export async function upsertCloudAppPreferences(
+  uid: string,
+  patch: Partial<CloudAppPreferences>
+): Promise<void> {
+  if (!uid || auth.currentUser?.uid !== uid) return;
+
+  const cleanFields: Record<string, unknown> = {};
+  if (patch.exercisesPerWorkout !== undefined) {
+    cleanFields.exercisesPerWorkout = clampInt(patch.exercisesPerWorkout, 6, 12);
+  }
+  if (patch.waterReminder !== undefined) {
+    const cleanRem = sanitizeWaterReminderForCloud(patch.waterReminder);
+    if (cleanRem) cleanFields.waterReminder = cleanRem;
+  }
+  if (patch.swappedExercises !== undefined) {
+    const cleanSwaps = sanitizeSwappedExercisesForCloud(patch.swappedExercises);
+    if (cleanSwaps) cleanFields.swappedExercises = cleanSwaps;
+  }
+  if (patch.customWorkoutExtras !== undefined) {
+    const cleanExtras = sanitizeCustomWorkoutExtrasForCloud(patch.customWorkoutExtras);
+    if (cleanExtras) cleanFields.customWorkoutExtras = cleanExtras;
+  }
+  if (patch.exerciseAiTips !== undefined) {
+    const cleanTips = sanitizeExerciseAiTipsForCloud(patch.exerciseAiTips);
+    if (cleanTips) cleanFields.exerciseAiTips = cleanTips;
+  }
+  if (patch.weeklySummary !== undefined) {
+    const cleanSummary = sanitizeWeeklySummaryForCloud(patch.weeklySummary);
+    if (cleanSummary) cleanFields.weeklySummary = cleanSummary;
+  }
+  if (patch.shoppingList !== undefined) {
+    const cleanShop = sanitizeShoppingListForCloud(patch.shoppingList);
+    if (cleanShop) cleanFields.shoppingList = cleanShop;
+  }
+
+  if (Object.keys(cleanFields).length === 0) return;
+
+  const run = async () => {
+    if (auth.currentUser?.uid !== uid) return;
+    const docPath = `users/${uid}/appData/preferences`;
+    const ref = doc(db, "users", uid, "appData", "preferences");
+
+    let existsSnap = false;
+    try {
+      const snap = await getDoc(ref);
+      existsSnap = snap.exists();
+    } catch (error) {
+      if (auth.currentUser?.uid !== uid) return;
+      handleFirestoreError(error, OperationType.GET, docPath);
+    }
+
+    try {
+      if (existsSnap) {
+        await updateDoc(ref, {
+          ...cleanFields,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(ref, {
+          userId: uid,
+          ...cleanFields,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch (error) {
+      if (auth.currentUser?.uid !== uid) return;
+      handleFirestoreError(
+        error,
+        existsSnap ? OperationType.UPDATE : OperationType.CREATE,
+        docPath
+      );
+    }
+  };
+
+  const prev = prefsWriteQueue.get(uid) ?? Promise.resolve();
+  const next = prev.catch(() => {}).then(run);
+  prefsWriteQueue.set(uid, next);
+  return next;
+}
+
+export function subscribeCloudAppPreferences(
+  uid: string,
+  onPrefs: (prefs: CloudAppPreferences, exists: boolean) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const docPath = `users/${uid}/appData/preferences`;
+  return onSnapshot(
+    doc(db, "users", uid, "appData", "preferences"),
+    (snap) => {
+      if (auth.currentUser?.uid !== uid) return;
+      if (!snap.exists()) {
+        onPrefs({}, false);
+        return;
+      }
+      onPrefs(
+        mapCloudDocToAppPreferences(snap.data() as Record<string, unknown>),
+        true
+      );
+    },
+    (error) => {
+      if (auth.currentUser?.uid !== uid) return;
+      try {
+        handleFirestoreError(error, OperationType.GET, docPath);
+      } catch (wrapped) {
+        onError?.(wrapped);
+      }
+    }
+  );
+}
+
+export interface LiveCoreCloudUpdate {
+  profilePatch?: Partial<StudentProfile>;
+  goalsPatch?: Partial<StudentGoals>;
+  activeComboId?: string;
+  water?: { date: string; consumedMl: number };
+}
+
+export function subscribeCloudLiveCoreState(
+  uid: string,
+  todayIso: string,
+  onUpdate: (update: LiveCoreCloudUpdate) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const unsubs: Unsubscribe[] = [];
+
+  // 1. Live User Profile (name, avatar, goals, activeComboId, frequency, level, availableTime)
+  unsubs.push(
+    onSnapshot(
+      doc(db, "users", uid),
+      (snap) => {
+        if (auth.currentUser?.uid !== uid || !snap.exists()) return;
+        const d = snap.data();
+        const profilePatch: Partial<StudentProfile> = {};
+        const goalsPatch: Partial<StudentGoals> = {};
+        if (typeof d.fullName === "string") profilePatch.name = d.fullName;
+        if (typeof d.avatar === "string") profilePatch.avatar = d.avatar;
+        if (typeof d.onboardingCompleted === "boolean") {
+          profilePatch.onboardingCompleted = d.onboardingCompleted;
+        }
+        if ([3, 4, 5, 6].includes(d.weeklyFrequency)) {
+          profilePatch.weeklyFrequency = d.weeklyFrequency as WeeklyFrequency;
+        }
+        if (
+          d.fitnessLevel === "Iniciante" ||
+          d.fitnessLevel === "Intermediário" ||
+          d.fitnessLevel === "Avançado"
+        ) {
+          profilePatch.level = d.fitnessLevel;
+        }
+        if ([30, 45, 60, 90].includes(d.availableMinutes)) {
+          profilePatch.availableTime = d.availableMinutes;
+        }
+        if (typeof d.muscleToday === "string") {
+          profilePatch.muscleToday = d.muscleToday;
+        }
+        if (typeof d.mainGoal === "string") goalsPatch.primary = d.mainGoal;
+        if (Array.isArray(d.secondaryGoals)) goalsPatch.focuses = d.secondaryGoals;
+        if (typeof d.customGoalText === "string") goalsPatch.customNote = d.customGoalText;
+
+        onUpdate({
+          profilePatch,
+          goalsPatch,
+          activeComboId:
+            typeof d.activeComboId === "string" ? d.activeComboId : undefined,
+        });
+      },
+      (error) => {
+        if (auth.currentUser?.uid !== uid) return;
+        try {
+          handleFirestoreError(error, OperationType.GET, `users/${uid}`);
+        } catch (wrapped) {
+          onError?.(wrapped);
+        }
+      }
+    )
+  );
+
+  // 2. Live Nutrition Profile (weight, targetWeight, height, age, sex, activity, deficitMode)
+  unsubs.push(
+    onSnapshot(
+      doc(db, "users", uid, "nutrition", "profile"),
+      (snap) => {
+        if (auth.currentUser?.uid !== uid || !snap.exists()) return;
+        const d = snap.data();
+        const profilePatch: Partial<StudentProfile> = {};
+        if (typeof d.weightKg === "number") profilePatch.weightKg = d.weightKg;
+        if (typeof d.heightCm === "number") profilePatch.heightCm = d.heightCm;
+        if (typeof d.age === "number") profilePatch.age = d.age;
+        if (d.sex === "M" || d.sex === "F") profilePatch.sex = d.sex;
+        if (typeof d.activityLevel === "string") {
+          profilePatch.activityLevel = d.activityLevel as StudentProfile["activityLevel"];
+        }
+        if (d.deficitMode === "moderado" || d.deficitMode === "acelerado") {
+          profilePatch.deficitMode = d.deficitMode;
+        }
+        if (typeof d.targetWeightKg === "number") {
+          profilePatch.targetWeightKg = d.targetWeightKg;
+        }
+        if (Object.keys(profilePatch).length > 0) {
+          onUpdate({ profilePatch });
+        }
+      },
+      (error) => {
+        if (auth.currentUser?.uid !== uid) return;
+        try {
+          handleFirestoreError(
+            error,
+            OperationType.GET,
+            `users/${uid}/nutrition/profile`
+          );
+        } catch (wrapped) {
+          onError?.(wrapped);
+        }
+      }
+    )
+  );
+
+  // 3. Live Today's Water Log
+  unsubs.push(
+    onSnapshot(
+      doc(db, "users", uid, "dailyWaterLogs", todayIso),
+      (snap) => {
+        if (auth.currentUser?.uid !== uid || !snap.exists()) return;
+        const d = snap.data();
+        if (typeof d.amountMl === "number") {
+          onUpdate({
+            water: {
+              date: todayIso,
+              consumedMl: d.amountMl,
+            },
+          });
+        }
+      },
+      (error) => {
+        if (auth.currentUser?.uid !== uid) return;
+        try {
+          handleFirestoreError(
+            error,
+            OperationType.GET,
+            `users/${uid}/dailyWaterLogs/${todayIso}`
+          );
+        } catch (wrapped) {
+          onError?.(wrapped);
+        }
+      }
+    )
+  );
+
+  return () => {
+    for (const u of unsubs) {
+      try {
+        u();
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+  };
+}
+
 

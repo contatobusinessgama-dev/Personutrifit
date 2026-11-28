@@ -30,10 +30,11 @@ import {
   subscribeCloudProgressPhotos,
   upsertCloudProgressPhotoRecord,
 } from "../lib/firestoreSync";
-import { BodyMeasurement, StudentProfile } from "../types";
+import { BodyMeasurement, StudentGoals, StudentProfile } from "../types";
 import {
   AiBodyMeasurementsEstimate,
   CircumferenceKey,
+  CircumferenceTraceLine,
   compressProgressPhoto,
   deleteWeeklyPhotoRecord,
   loadWeeklyPhotoRecords,
@@ -44,12 +45,16 @@ import {
 } from "../utils/weeklyPhotoStorage";
 import {
   AnnotatedProgressPhoto,
+  buildFallbackTracesForAngle,
+  computeIdealBodyTarget,
   downloadAnnotatedPhotoPng,
   getCircumferenceColor,
+  IdealBodyOverlayConfig,
 } from "./AnnotatedProgressPhoto";
 
 interface WeeklyPhotosCardProps {
   profile: StudentProfile;
+  goals?: StudentGoals;
   measurements: BodyMeasurement[];
   currentWeightKg: number;
   onAddMeasurement: (entry: Omit<BodyMeasurement, "id">) => void;
@@ -164,6 +169,7 @@ function sortRecordsByDateDesc(list: WeeklyPhotoRecord[]): WeeklyPhotoRecord[] {
 
 export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
   profile,
+  goals,
   measurements,
   currentWeightKg,
   onAddMeasurement,
@@ -184,10 +190,11 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
     "idle" | "syncing" | "synced" | "local"
   >("idle");
 
-  // AI Body Circumference Analysis & Photo Trace Overlay state
+  // AI Body Circumference Analysis, Permanent Photo Traces & Green Ideal Weight/Posture Shadow state
   const [isAnalyzingAi, setIsAnalyzingAi] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [showTraces, setShowTraces] = useState(true);
+  const [showIdealShadow, setShowIdealShadow] = useState(true);
   const [highlightedKey, setHighlightedKey] = useState<CircumferenceKey | null>(
     null
   );
@@ -340,8 +347,57 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
     return records.find((r) => r.id === selectedId) || records[0];
   }, [records, selectedId]);
 
+  const getTracesForAngle = (
+    record: WeeklyPhotoRecord | null | undefined,
+    angle: PhotoAngle
+  ): CircumferenceTraceLine[] => {
+    if (!record?.photos?.[angle] || !record.aiMeasurements) return [];
+    if (record.aiMeasurements.bodyDetected === false) return [];
+    const saved = record.aiMeasurements.overlays?.[angle];
+    if (saved && saved.length > 0) return saved;
+    return buildFallbackTracesForAngle(angle, record.aiMeasurements);
+  };
+
+  const buildIdealConfig = (
+    angle: PhotoAngle,
+    recordWeightKg?: number
+  ): IdealBodyOverlayConfig => ({
+    angle,
+    currentWeightKg: recordWeightKg ?? activeRecord?.weightKg ?? currentWeightKg,
+    targetWeightKg: profile.targetWeightKg,
+    heightCm: profile.heightCm,
+    sex: profile.sex,
+    primaryGoal: goals?.primary || "Perder peso e definir o corpo",
+    showIdealShadow,
+  });
+
   const activePhotoCount = countPhotos(activeRecord);
-  const activeOverlayCount = countOverlays(activeRecord?.aiMeasurements);
+  const activeOverlayCount = activeRecord
+    ? getTracesForAngle(activeRecord, "front").length +
+      getTracesForAngle(activeRecord, "side").length +
+      getTracesForAngle(activeRecord, "back").length
+    : 0;
+
+  const idealProfile = useMemo(
+    () =>
+      computeIdealBodyTarget({
+        currentWeightKg: activeRecord?.weightKg ?? currentWeightKg,
+        targetWeightKg: profile.targetWeightKg,
+        heightCm: profile.heightCm,
+        sex: profile.sex,
+        primaryGoal: goals?.primary || "Perder peso e definir o corpo",
+        aiMeasurements: activeRecord?.aiMeasurements,
+      }),
+    [
+      activeRecord?.weightKg,
+      activeRecord?.aiMeasurements,
+      currentWeightKg,
+      profile.targetWeightKg,
+      profile.heightCm,
+      profile.sex,
+      goals?.primary,
+    ]
+  );
 
   // Find the best previous baseline measurement (earlier photo record with AI measurements or earlier body measurement)
   const previousBaseline = useMemo(() => {
@@ -847,11 +903,12 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
       const angleLabel =
         PHOTO_ANGLES.find((a) => a.key === lightboxAngle)?.label || "Foto";
       const traces = showTraces
-        ? activeRecord.aiMeasurements?.overlays?.[lightboxAngle] || []
+        ? getTracesForAngle(activeRecord, lightboxAngle)
         : [];
       await downloadAnnotatedPhotoPng({
         src: activeRecord.photos[lightboxAngle]!,
         traces,
+        idealConfig: buildIdealConfig(lightboxAngle, activeRecord.weightKg),
         angleLabel,
         weekLabel: activeRecord.weekLabel,
         dateLabel: formatDateBr(
@@ -861,7 +918,10 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
           ? `${activeRecord.weightKg.toFixed(1)} kg`
           : undefined,
       });
-      onToast("Foto com traços de circunferência baixada em PNG!", "success");
+      onToast(
+        "Foto com sombra verde ideal e traços de circunferência baixada em PNG!",
+        "success"
+      );
     } catch {
       onToast("Não foi possível exportar a imagem agora.", "warning");
     } finally {
@@ -876,8 +936,8 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
       ? Number((compareAfter.weightKg - compareBefore.weightKg).toFixed(1))
       : null;
   const compareHasOverlays =
-    Boolean(compareBefore?.aiMeasurements?.overlays?.[compareAngle]?.length) ||
-    Boolean(compareAfter?.aiMeasurements?.overlays?.[compareAngle]?.length);
+    getTracesForAngle(compareBefore, compareAngle).length > 0 ||
+    getTracesForAngle(compareAfter, compareAngle).length > 0;
 
   const highlightedFieldMeta = highlightedKey
     ? CIRCUMFERENCE_FIELDS.find((f) => f.key === highlightedKey)
@@ -1122,27 +1182,49 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
               <div />
             )}
 
-            {compareHasOverlays && (
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => setShowTraces((prev) => !prev)}
+                onClick={() => setShowIdealShadow((prev) => !prev)}
                 className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-bold border flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                  showTraces
-                    ? "bg-[#FF6B00]/12 border-[#FF6B00]/50 text-[#FF6B00]"
+                  showIdealShadow
+                    ? "bg-emerald-600/15 border-emerald-500/60 text-emerald-700 dark:text-emerald-400"
                     : "bg-[#F8FAFC] dark:bg-[#0B0B0D] border-[#E2E8F0] dark:border-[#26262B] text-[#475569] dark:text-[#A1A1AA]"
                 }`}
               >
-                {showTraces ? (
-                  <Eye className="w-3.5 h-3.5" />
-                ) : (
-                  <EyeOff className="w-3.5 h-3.5" />
-                )}
-                <span>Traços na foto: {showTraces ? "ON" : "OFF"}</span>
+                <span
+                  aria-hidden="true"
+                  className={`w-2.5 h-2.5 rounded-sm border ${
+                    showIdealShadow
+                      ? "bg-emerald-500/40 border-emerald-500"
+                      : "bg-transparent border-current"
+                  }`}
+                />
+                <span>Sombra Verde: {showIdealShadow ? "ON" : "OFF"}</span>
               </button>
-            )}
+
+              {compareHasOverlays && (
+                <button
+                  type="button"
+                  onClick={() => setShowTraces((prev) => !prev)}
+                  className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-bold border flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                    showTraces
+                      ? "bg-[#FF6B00]/12 border-[#FF6B00]/50 text-[#FF6B00]"
+                      : "bg-[#F8FAFC] dark:bg-[#0B0B0D] border-[#E2E8F0] dark:border-[#26262B] text-[#475569] dark:text-[#A1A1AA]"
+                  }`}
+                >
+                  {showTraces ? (
+                    <Eye className="w-3.5 h-3.5" />
+                  ) : (
+                    <EyeOff className="w-3.5 h-3.5" />
+                  )}
+                  <span>Traços na foto: {showTraces ? "ON" : "OFF"}</span>
+                </button>
+              )}
+            </div>
           </div>
 
-          {/* Side-by-side comparison frames with synchronized circumference traces */}
+          {/* Side-by-side comparison frames with synchronized green ideal shadow & circumference traces */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {[
               { tag: "Antes", rec: compareBefore },
@@ -1151,7 +1233,7 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
               const imgSrc = rec.photos[compareAngle];
               const angleLabel =
                 PHOTO_ANGLES.find((a) => a.key === compareAngle)?.label || "";
-              const traces = rec.aiMeasurements?.overlays?.[compareAngle] || [];
+              const traces = getTracesForAngle(rec, compareAngle);
               return (
                 <div
                   key={`${tag}_${rec.id}`}
@@ -1175,6 +1257,7 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                         )})`}
                         traces={traces}
                         showTraces={showTraces}
+                        idealConfig={buildIdealConfig(compareAngle, rec.weightKg)}
                         highlightedKey={highlightedKey}
                         onSelectTrace={(key) =>
                           setHighlightedKey((prev) =>
@@ -1400,20 +1483,31 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
             </div>
           </div>
 
-          {/* Trace Overlay Controls Bar (visible when AI traces exist on current photos) */}
-          {activeOverlayCount > 0 && (
+          {/* Permanent Photo Overlay Controls Bar: Green Ideal Shadow + Circumference Traces */}
+          {activePhotoCount > 0 && (
             <div className="px-3.5 py-2.5 rounded-xl bg-[#F8FAFC] dark:bg-[#111114] border border-[#E2E8F0] dark:border-[#26262B] flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-[#475569] dark:text-[#A1A1AA]">
-                {TRACE_LEGEND.map((item) => (
-                  <span key={item.label} className="inline-flex items-center gap-1.5 font-medium">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-400">
+                  <span
+                    aria-hidden="true"
+                    className="w-3 h-2 rounded-xs bg-emerald-500/35 border border-emerald-500 shrink-0"
+                  />
+                  <span>Sombra Verde (Peso & Postura Ideal)</span>
+                </span>
+                {activeOverlayCount > 0 &&
+                  TRACE_LEGEND.map((item) => (
                     <span
-                      aria-hidden="true"
-                      className="w-3 h-1 rounded-full shrink-0"
-                      style={{ backgroundColor: item.color }}
-                    />
-                    <span>{item.label}</span>
-                  </span>
-                ))}
+                      key={item.label}
+                      className="inline-flex items-center gap-1.5 font-medium"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="w-3 h-1 rounded-full shrink-0"
+                        style={{ backgroundColor: item.color }}
+                      />
+                      <span>{item.label}</span>
+                    </span>
+                  ))}
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -1433,20 +1527,35 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => setShowTraces((prev) => !prev)}
+                  onClick={() => setShowIdealShadow((prev) => !prev)}
                   className={`min-h-[32px] px-3 py-1 rounded-lg text-xs font-bold border inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                    showTraces
-                      ? "bg-[#0F172A] dark:bg-white text-white dark:text-[#0F172A] border-[#0F172A] dark:border-white"
+                    showIdealShadow
+                      ? "bg-emerald-600 text-white border-emerald-600"
                       : "bg-white dark:bg-[#151518] text-[#475569] dark:text-[#A1A1AA] border-[#E2E8F0] dark:border-[#26262B]"
                   }`}
                 >
-                  {showTraces ? (
-                    <Eye className="w-3.5 h-3.5" />
-                  ) : (
-                    <EyeOff className="w-3.5 h-3.5" />
-                  )}
-                  <span>Traços na foto: {showTraces ? "ON" : "OFF"}</span>
+                  <Target className="w-3.5 h-3.5" />
+                  <span>Sombra Verde: {showIdealShadow ? "ON" : "OFF"}</span>
                 </button>
+
+                {activeOverlayCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowTraces((prev) => !prev)}
+                    className={`min-h-[32px] px-3 py-1 rounded-lg text-xs font-bold border inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                      showTraces
+                        ? "bg-[#0F172A] dark:bg-white text-white dark:text-[#0F172A] border-[#0F172A] dark:border-white"
+                        : "bg-white dark:bg-[#151518] text-[#475569] dark:text-[#A1A1AA] border-[#E2E8F0] dark:border-[#26262B]"
+                    }`}
+                  >
+                    {showTraces ? (
+                      <Eye className="w-3.5 h-3.5" />
+                    ) : (
+                      <EyeOff className="w-3.5 h-3.5" />
+                    )}
+                    <span>Traços na foto: {showTraces ? "ON" : "OFF"}</span>
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -1459,7 +1568,7 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                 activeRecord.photoDates?.[slot.key] || activeRecord.date;
               const isUploading = uploadingAngle === slot.key;
               const isDragOver = dragOverAngle === slot.key;
-              const slotTraces = est?.overlays?.[slot.key] || [];
+              const slotTraces = getTracesForAngle(activeRecord, slot.key);
 
               return (
                 <div
@@ -1532,6 +1641,10 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                         )})`}
                         traces={slotTraces}
                         showTraces={showTraces}
+                        idealConfig={buildIdealConfig(
+                          slot.key,
+                          activeRecord.weightKg
+                        )}
                         highlightedKey={highlightedKey}
                         onSelectTrace={(key) =>
                           setHighlightedKey((prev) =>
@@ -1615,6 +1728,104 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
               );
             })}
           </div>
+
+          {/* GREEN IDEAL WEIGHT & POSTURE GOAL GUIDE: WHAT TO LOSE OR GAIN */}
+          {activePhotoCount > 0 && (
+            <div className="rounded-xl bg-[#F0FDF4]/70 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-800/50 p-4 sm:p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-emerald-800 dark:text-emerald-300">
+                    <span className="font-bold text-emerald-700 dark:text-emerald-400">
+                      Sombra Verde Ideal · {idealProfile.modeLabel}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono font-semibold tabular-nums">
+                      {idealProfile.badgeText}
+                    </span>
+                  </div>
+                  <p className="text-sm font-bold text-[#0F172A] dark:text-white leading-snug">
+                    {idealProfile.actionHeadline}
+                  </p>
+                  <p className="text-xs text-[#334155] dark:text-[#D4D4D8] leading-relaxed">
+                    <strong className="font-semibold text-emerald-700 dark:text-emerald-400">
+                      Postura ideal (linha verde):{" "}
+                    </strong>
+                    {idealProfile.postureCue}
+                  </p>
+                </div>
+
+                <span className="font-mono text-xs font-semibold tabular-nums text-emerald-800 dark:text-emerald-300 shrink-0">
+                  {idealProfile.currentWeightKg.toFixed(1)} kg →{" "}
+                  {idealProfile.targetWeightKg.toFixed(1)} kg
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {idealProfile.zoneTargets.map((zone) => {
+                  const actionLabel =
+                    zone.action === "perder"
+                      ? "Perder / Reduzir"
+                      : zone.action === "ganhar"
+                      ? "Ganhar volume"
+                      : "Manter / Definir";
+                  const actionColor =
+                    zone.action === "perder"
+                      ? "text-[#EA580C] dark:text-[#FF6B00]"
+                      : zone.action === "ganhar"
+                      ? "text-emerald-700 dark:text-emerald-400"
+                      : "text-sky-700 dark:text-sky-400";
+                  const isZoneActive = highlightedKey === zone.key;
+
+                  return (
+                    <button
+                      key={zone.key}
+                      type="button"
+                      onClick={() => {
+                        if (activeOverlayCount > 0) {
+                          setShowTraces(true);
+                          setHighlightedKey((prev) =>
+                            prev === zone.key ? null : zone.key
+                          );
+                        }
+                      }}
+                      className={`text-left rounded-xl p-3 border transition-colors cursor-pointer ${
+                        isZoneActive
+                          ? "bg-white dark:bg-[#151518] border-[#FF6B00]"
+                          : "bg-white/90 dark:bg-[#111114]/90 border-emerald-200/70 dark:border-emerald-900/50 hover:border-emerald-400 dark:hover:border-emerald-700"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-[#0F172A] dark:text-white">
+                          {zone.label}
+                        </span>
+                        <span className={`text-[11px] font-bold ${actionColor}`}>
+                          {actionLabel}
+                        </span>
+                      </div>
+
+                      {typeof zone.currentCm === "number" &&
+                        typeof zone.idealCm === "number" &&
+                        typeof zone.deltaCm === "number" && (
+                          <p className="mt-1 font-mono text-xs font-semibold tabular-nums text-[#0F172A] dark:text-white">
+                            {zone.currentCm.toFixed(1)} cm →{" "}
+                            <span className="text-emerald-700 dark:text-emerald-400">
+                              {zone.idealCm.toFixed(1)} cm
+                            </span>{" "}
+                            <span className="text-[#64748B] dark:text-[#A1A1AA]">
+                              ({zone.deltaCm > 0 ? `+${zone.deltaCm.toFixed(1)}` : zone.deltaCm.toFixed(1)} cm)
+                            </span>
+                          </p>
+                        )}
+
+                      <p className="mt-1 text-[11px] text-[#475569] dark:text-[#A1A1AA] leading-relaxed">
+                        {zone.guidance}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* AI Body Circumference Measurement & Trace Trigger Bar */}
           <div className="pt-4 border-t border-[#E2E8F0] dark:border-[#26262B] flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -2053,7 +2264,20 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
               </div>
 
               <div className="flex items-center gap-2">
-                {(est?.overlays?.[lightboxAngle]?.length || 0) > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowIdealShadow((prev) => !prev)}
+                  className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                    showIdealShadow
+                      ? "bg-emerald-600 text-white"
+                      : "bg-white/10 text-[#D4D4D8] hover:bg-white/20"
+                  }`}
+                >
+                  <Target className="w-3.5 h-3.5" />
+                  <span>Sombra {showIdealShadow ? "ON" : "OFF"}</span>
+                </button>
+
+                {getTracesForAngle(activeRecord, lightboxAngle).length > 0 && (
                   <button
                     type="button"
                     onClick={() => setShowTraces((prev) => !prev)}
@@ -2097,8 +2321,12 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
               <AnnotatedProgressPhoto
                 src={activeRecord.photos[lightboxAngle]!}
                 alt={`Foto ampliada ${lightboxAngle}`}
-                traces={est?.overlays?.[lightboxAngle] || []}
+                traces={getTracesForAngle(activeRecord, lightboxAngle)}
                 showTraces={showTraces}
+                idealConfig={buildIdealConfig(
+                  lightboxAngle,
+                  activeRecord.weightKg
+                )}
                 highlightedKey={highlightedKey}
                 onSelectTrace={(key) =>
                   setHighlightedKey((prev) => (prev === key ? null : key))

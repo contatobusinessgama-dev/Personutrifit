@@ -28,6 +28,10 @@ import {
 import { getFirstName } from "../utils/metabolism";
 import { CARD_HOVER_TRANSITION } from "../utils/motion";
 import { AiStreamingFooter, AiTypingIndicator } from "./AiTypingIndicator";
+import {
+  subscribeAppPreferences,
+  syncCloudPreferencePatch,
+} from "../lib/appPreferencesSync";
 
 const STORAGE_KEY = "personal_nutri_fit_weekly_performance_summary_v1";
 
@@ -131,6 +135,9 @@ export const WeeklyPerformanceSummaryCard: React.FC<
 
   const mountedRef = useRef(true);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const migratedSummaryRef = useRef(false);
+  const savedSummaryRef = useRef<SavedWeeklySummary | null>(savedSummary);
+  savedSummaryRef.current = savedSummary;
 
   const isLoading = loadingPhase !== "idle";
 
@@ -140,6 +147,36 @@ export const WeeklyPerformanceSummaryCard: React.FC<
       mountedRef.current = false;
       abortControllerRef.current?.abort();
     };
+  }, []);
+
+  // Cross-device real-time sync for the generated Weekly Performance Summary
+  useEffect(() => {
+    return subscribeAppPreferences((prefs) => {
+      if (prefs.weeklySummary) {
+        const local = savedSummaryRef.current;
+        if (
+          !local ||
+          local.generatedAt !== prefs.weeklySummary.generatedAt ||
+          local.content !== prefs.weeklySummary.content
+        ) {
+          setSavedSummary(prefs.weeklySummary);
+          try {
+            window.localStorage.setItem(
+              STORAGE_KEY,
+              JSON.stringify(prefs.weeklySummary)
+            );
+          } catch {
+            // Ignore storage errors
+          }
+        }
+      } else if (!migratedSummaryRef.current && savedSummaryRef.current) {
+        migratedSummaryRef.current = true;
+        syncCloudPreferencePatch(
+          { weeklySummary: savedSummaryRef.current },
+          { debounceKey: "weeklySummary", debounceMs: 250 }
+        );
+      }
+    });
   }, []);
 
   const analytics = useMemo(() => {
@@ -421,6 +458,10 @@ export const WeeklyPerformanceSummaryCard: React.FC<
       } catch {
         // Ignore storage quota errors
       }
+      syncCloudPreferencePatch(
+        { weeklySummary: record },
+        { debounceKey: "weeklySummary", debounceMs: 150 }
+      );
       onToast("Resumo de Performance Semanal gerado pelo Personal IA!", "success");
     } catch (err) {
       if (!mountedRef.current) return;

@@ -10,6 +10,7 @@ import {
   Camera,
   CheckCircle2,
   Clock,
+  Compass,
   Droplets,
   Dumbbell,
   Lightbulb,
@@ -44,13 +45,15 @@ import {
   kpiGridVariants,
 } from "../utils/motion";
 import { AchievementsFeed } from "./AchievementsFeed";
+import { AppFeaturesGuideCard } from "./AppFeaturesGuideCard";
 import { DashboardCharts } from "./DashboardCharts";
 import { GoalSelector } from "./GoalSelector";
 import { HydrationMascotBadge } from "./HydrationAvatar";
 import { StudentAvatar } from "./StudentAvatar";
 import { WeeklyPerformanceSummaryCard } from "./WeeklyPerformanceSummaryCard";
+import heroBannerImg from "../assets/images/personal_nutri_fit_hero_banner_1795882875699.jpg";
 
-const HERO_IMAGE = "/src/assets/images/bianco_gym_hero_1795053835269.jpg";
+const HERO_IMAGE = heroBannerImg;
 
 type DashboardHubTab = "graficos" | "resumo_ia" | "conquistas" | "objetivo";
 
@@ -208,6 +211,8 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [tipOffset, setTipOffset] = useState(0);
   const hubSectionRef = useRef<HTMLDivElement | null>(null);
+  const guideSectionRef = useRef<HTMLDivElement | null>(null);
+  const waterSettingsRef = useRef<HTMLElement | null>(null);
 
   const dailyTipInfo = useMemo(() => {
     const todayDate = new Date(nowTick);
@@ -409,15 +414,31 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
           </div>
         </div>
 
-        {/* Single Clear Secondary Shortcut: Weekly AI Summary */}
-        <button
-          type="button"
-          onClick={() => openHubTab("resumo_ia")}
-          className="min-h-[42px] px-4 py-2 rounded-xl bg-white dark:bg-[#151518] border border-[#E2E8F0] dark:border-[#26262B] hover:border-[#FF6B00]/60 text-xs font-bold text-[#0F172A] dark:text-white flex items-center gap-2 self-start sm:self-auto shrink-0 whitespace-nowrap transition-colors cursor-pointer"
-        >
-          <Sparkles className="w-4 h-4 text-[#FF6B00]" />
-          <span>Resumo Semanal IA</span>
-        </button>
+        {/* Clean Header Shortcuts: Guide + Weekly AI Summary */}
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              guideSectionRef.current?.scrollIntoView({
+                behavior: "smooth",
+                block: "start",
+              });
+            }}
+            className="min-h-[42px] px-3.5 py-2 rounded-xl bg-white dark:bg-[#151518] border border-[#E2E8F0] dark:border-[#26262B] hover:border-[#FF6B00]/60 text-xs font-bold text-[#0F172A] dark:text-white flex items-center gap-2 shrink-0 whitespace-nowrap transition-colors cursor-pointer"
+          >
+            <Compass className="w-4 h-4 text-[#FF6B00]" />
+            <span>Guia do App</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openHubTab("resumo_ia")}
+            className="min-h-[42px] px-4 py-2 rounded-xl bg-white dark:bg-[#151518] border border-[#E2E8F0] dark:border-[#26262B] hover:border-[#FF6B00]/60 text-xs font-bold text-[#0F172A] dark:text-white flex items-center gap-2 shrink-0 whitespace-nowrap transition-colors cursor-pointer"
+          >
+            <Sparkles className="w-4 h-4 text-[#FF6B00]" />
+            <span>Resumo Semanal IA</span>
+          </button>
+        </div>
       </motion.header>
 
       {/* 2. PRIMARY FOCUS AREA: TODAY'S WORKOUT (LEFT) + HYDRATION & QUICK SHORTCUTS (RIGHT) */}
@@ -427,22 +448,27 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
         className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch"
       >
         {/* Left (8 cols): Dominant Focal Anchor — Treino de Hoje */}
-        <div className="lg:col-span-8 group relative rounded-2xl overflow-hidden border border-[#E2E8F0] dark:border-[#26262B] bg-[#151518] min-h-[260px] flex flex-col justify-end">
+        <div className="lg:col-span-8 group relative rounded-2xl overflow-hidden border border-[#E2E8F0] dark:border-[#26262B] bg-[#0B0B0D] min-h-[280px] sm:min-h-[300px] flex flex-col justify-end shadow-sm dark:shadow-none">
           {!heroImgError ? (
             <img
               src={HERO_IMAGE}
-              alt="Sala de musculação Personal Nutri Fit"
+              alt="Estúdio de musculação e alta performance Personal Nutri Fit"
               referrerPolicy="no-referrer"
               onError={() => setHeroImgError(true)}
-              className="absolute inset-0 w-full h-full object-cover object-center transition-transform duration-500 ease-out group-hover:scale-[1.02]"
+              className="absolute inset-0 w-full h-full object-cover object-[72%_center] transition-transform duration-700 ease-out group-hover:scale-[1.03]"
             />
           ) : (
             <div className="absolute inset-0 bg-gradient-to-br from-[#1C1C21] via-[#151518] to-[#0B0B0D]" />
           )}
 
+          {/* Directional editorial scrim: preserves crisp text contrast on the left while letting architectural gym lighting shine on the right */}
           <div
             aria-hidden="true"
-            className="absolute inset-0 bg-gradient-to-t from-[#0B0B0D] via-[#0B0B0D]/80 to-[#0B0B0D]/30"
+            className="absolute inset-0 bg-gradient-to-r from-[#0B0B0D]/92 via-[#0B0B0D]/68 to-[#0B0B0D]/15"
+          />
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 bg-gradient-to-t from-[#0B0B0D]/90 via-[#0B0B0D]/25 to-transparent"
           />
 
           <div className="relative z-10 p-6 sm:p-7 flex flex-col justify-end gap-5">
@@ -627,6 +653,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
       {/* EXPANDABLE WATER REMINDER SETTINGS DRAWER (only shown when user clicks "Lembrete") */}
       {showWaterSettings && (
         <section
+          ref={waterSettingsRef}
           aria-label="Configurações do lembrete de água"
           className="rounded-2xl bg-white dark:bg-[#151518] border border-[#E2E8F0] dark:border-[#26262B] p-5 space-y-4"
         >
@@ -1072,6 +1099,24 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
           <GoalSelector goals={state.goals} onUpdateGoals={onUpdateGoals} />
         )}
       </motion.section>
+
+      {/* 6. COMPLETE APP FEATURES & STEP-BY-STEP HOW-TO GUIDE CARD */}
+      <motion.div ref={guideSectionRef} variants={dashboardSectionVariants}>
+        <AppFeaturesGuideCard
+          onNavigateTab={onNavigateTab}
+          onStartTodayWorkout={onStartTodayWorkout}
+          onOpenWeeklySummary={() => openHubTab("resumo_ia")}
+          onOpenWaterSettings={() => {
+            setShowWaterSettings(true);
+            window.setTimeout(() => {
+              waterSettingsRef.current?.scrollIntoView({
+                behavior: "smooth",
+                block: "center",
+              });
+            }, 80);
+          }}
+        />
+      </motion.div>
     </motion.div>
   );
 };
