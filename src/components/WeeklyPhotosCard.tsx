@@ -12,9 +12,12 @@ import {
   Expand,
   Eye,
   EyeOff,
+  FlipHorizontal2,
   ImagePlus,
+  Move,
   Plus,
   RefreshCw,
+  RotateCcw,
   Ruler,
   Save,
   ScanLine,
@@ -45,11 +48,13 @@ import {
 } from "../utils/weeklyPhotoStorage";
 import {
   AnnotatedProgressPhoto,
+  autoAlignTracesToImage,
   buildFallbackTracesForAngle,
   computeIdealBodyTarget,
   downloadAnnotatedPhotoPng,
   getCircumferenceColor,
   IdealBodyOverlayConfig,
+  transformTraceLines,
 } from "./AnnotatedProgressPhoto";
 
 interface WeeklyPhotosCardProps {
@@ -200,6 +205,27 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
   );
   const [isDownloadingPng, setIsDownloadingPng] = useState(false);
 
+  // Interactive 100% on-photo overlay calibration state
+  const [adjustingAngle, setAdjustingAngle] = useState<PhotoAngle | null>(null);
+  const [draftTraces, setDraftTraces] = useState<CircumferenceTraceLine[] | null>(
+    null
+  );
+  const [isSavingAlignment, setIsSavingAlignment] = useState(false);
+  const [sideFacingByRecord, setSideFacingByRecord] = useState<
+    Record<string, "left" | "right">
+  >(() => {
+    try {
+      const raw = window.localStorage.getItem("pnf_side_facing_v1");
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, "left" | "right">;
+        if (parsed && typeof parsed === "object") return parsed;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return {};
+  });
+
   // Lightbox modal state
   const [lightboxAngle, setLightboxAngle] = useState<PhotoAngle | null>(null);
 
@@ -347,6 +373,22 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
     return records.find((r) => r.id === selectedId) || records[0];
   }, [records, selectedId]);
 
+  // Cancel any open alignment draft when switching weeks
+  useEffect(() => {
+    setAdjustingAngle(null);
+    setDraftTraces(null);
+  }, [selectedId]);
+
+  const isAngleUsingFallback = (
+    record: WeeklyPhotoRecord | null | undefined,
+    angle: PhotoAngle
+  ): boolean => {
+    if (!record?.photos?.[angle] || !record.aiMeasurements) return false;
+    if (record.aiMeasurements.bodyDetected === false) return false;
+    const saved = record.aiMeasurements.overlays?.[angle];
+    return !saved || saved.length === 0;
+  };
+
   const getTracesForAngle = (
     record: WeeklyPhotoRecord | null | undefined,
     angle: PhotoAngle
@@ -358,18 +400,148 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
     return buildFallbackTracesForAngle(angle, record.aiMeasurements);
   };
 
+  const getDisplayTracesForAngle = (
+    record: WeeklyPhotoRecord | null | undefined,
+    angle: PhotoAngle
+  ): CircumferenceTraceLine[] => {
+    if (
+      record &&
+      activeRecord &&
+      record.id === activeRecord.id &&
+      adjustingAngle === angle &&
+      draftTraces
+    ) {
+      return draftTraces;
+    }
+    return getTracesForAngle(record, angle);
+  };
+
   const buildIdealConfig = (
     angle: PhotoAngle,
-    recordWeightKg?: number
-  ): IdealBodyOverlayConfig => ({
-    angle,
-    currentWeightKg: recordWeightKg ?? activeRecord?.weightKg ?? currentWeightKg,
-    targetWeightKg: profile.targetWeightKg,
-    heightCm: profile.heightCm,
-    sex: profile.sex,
-    primaryGoal: goals?.primary || "Perder peso e definir o corpo",
-    showIdealShadow,
-  });
+    recordWeightKg?: number,
+    recordId?: string
+  ): IdealBodyOverlayConfig => {
+    const resolvedId = recordId || activeRecord?.id || "";
+    return {
+      angle,
+      currentWeightKg: recordWeightKg ?? activeRecord?.weightKg ?? currentWeightKg,
+      targetWeightKg: profile.targetWeightKg,
+      heightCm: profile.heightCm,
+      sex: profile.sex,
+      primaryGoal: goals?.primary || "Perder peso e definir o corpo",
+      showIdealShadow,
+      sideFacing: angle === "side" ? sideFacingByRecord[resolvedId] : undefined,
+    };
+  };
+
+  const handleToggleSideFacing = (recordId?: string) => {
+    const id = recordId || activeRecord?.id;
+    if (!id) return;
+    setSideFacingByRecord((prev) => {
+      const current = prev[id];
+      const nextDir: "left" | "right" = current === "right" ? "left" : "right";
+      const nextMap = { ...prev, [id]: nextDir };
+      try {
+        window.localStorage.setItem("pnf_side_facing_v1", JSON.stringify(nextMap));
+      } catch {
+        // Ignore storage errors
+      }
+      return nextMap;
+    });
+  };
+
+  const handleStartAdjustAngle = async (angle: PhotoAngle) => {
+    if (!activeRecord?.photos[angle] || !activeRecord.aiMeasurements) return;
+    const baseTraces = getTracesForAngle(activeRecord, angle);
+    if (!baseTraces.length) return;
+
+    setShowTraces(true);
+    setShowIdealShadow(true);
+    setHighlightedKey(null);
+    setAdjustingAngle(angle);
+
+    if (isAngleUsingFallback(activeRecord, angle)) {
+      const aligned = await autoAlignTracesToImage(
+        activeRecord.photos[angle]!,
+        baseTraces
+      );
+      setDraftTraces(aligned.map((t) => ({ ...t })));
+    } else {
+      setDraftTraces(baseTraces.map((t) => ({ ...t })));
+    }
+  };
+
+  const handleCancelAdjustAngle = () => {
+    setAdjustingAngle(null);
+    setDraftTraces(null);
+  };
+
+  const handleTransformDraft = (patch: {
+    dx?: number;
+    dy?: number;
+    scaleX?: number;
+    scaleY?: number;
+  }) => {
+    setDraftTraces((prev) => {
+      if (!prev || prev.length === 0) return prev;
+      return transformTraceLines(prev, patch);
+    });
+  };
+
+  const handleResetDraftTraces = async (angle: PhotoAngle) => {
+    if (!activeRecord?.photos[angle] || !activeRecord.aiMeasurements) return;
+    const fallback = buildFallbackTracesForAngle(angle, activeRecord.aiMeasurements);
+    const aligned = await autoAlignTracesToImage(
+      activeRecord.photos[angle]!,
+      fallback
+    );
+    setDraftTraces(aligned.map((t) => ({ ...t })));
+  };
+
+  const handleSaveAdjustedTraces = async () => {
+    if (
+      !activeRecord?.aiMeasurements ||
+      !adjustingAngle ||
+      !draftTraces ||
+      draftTraces.length === 0 ||
+      isSavingAlignment
+    ) {
+      return;
+    }
+    setIsSavingAlignment(true);
+    try {
+      const existingOverlays = activeRecord.aiMeasurements.overlays || {};
+      const updated: WeeklyPhotoRecord = {
+        ...activeRecord,
+        aiMeasurements: {
+          ...activeRecord.aiMeasurements,
+          overlays: {
+            ...existingOverlays,
+            [adjustingAngle]: draftTraces.map((t) => ({
+              key: t.key,
+              label: t.label,
+              cm: Number(t.cm),
+              x1: Math.round(t.x1),
+              x2: Math.round(t.x2),
+              y: Math.round(t.y),
+            })),
+          },
+        },
+        updatedAt: new Date().toISOString(),
+      };
+      await persistUpdatedRecord(updated);
+      setAdjustingAngle(null);
+      setDraftTraces(null);
+      onToast(
+        "Alinhamento 100% salvo sobre a foto e sincronizado na nuvem!",
+        "success"
+      );
+    } catch {
+      onToast("Não foi possível salvar o alinhamento agora.", "warning");
+    } finally {
+      setIsSavingAlignment(false);
+    }
+  };
 
   const activePhotoCount = countPhotos(activeRecord);
   const activeOverlayCount = activeRecord
@@ -903,12 +1075,16 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
       const angleLabel =
         PHOTO_ANGLES.find((a) => a.key === lightboxAngle)?.label || "Foto";
       const traces = showTraces
-        ? getTracesForAngle(activeRecord, lightboxAngle)
+        ? getDisplayTracesForAngle(activeRecord, lightboxAngle)
         : [];
       await downloadAnnotatedPhotoPng({
         src: activeRecord.photos[lightboxAngle]!,
         traces,
-        idealConfig: buildIdealConfig(lightboxAngle, activeRecord.weightKg),
+        idealConfig: buildIdealConfig(
+          lightboxAngle,
+          activeRecord.weightKg,
+          activeRecord.id
+        ),
         angleLabel,
         weekLabel: activeRecord.weekLabel,
         dateLabel: formatDateBr(
@@ -1256,8 +1432,16 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                           rec.date
                         )})`}
                         traces={traces}
+                        usingFallbackTraces={isAngleUsingFallback(
+                          rec,
+                          compareAngle
+                        )}
                         showTraces={showTraces}
-                        idealConfig={buildIdealConfig(compareAngle, rec.weightKg)}
+                        idealConfig={buildIdealConfig(
+                          compareAngle,
+                          rec.weightKg,
+                          rec.id
+                        )}
                         highlightedKey={highlightedKey}
                         onSelectTrace={(key) =>
                           setHighlightedKey((prev) =>
@@ -1568,7 +1752,13 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                 activeRecord.photoDates?.[slot.key] || activeRecord.date;
               const isUploading = uploadingAngle === slot.key;
               const isDragOver = dragOverAngle === slot.key;
-              const slotTraces = getTracesForAngle(activeRecord, slot.key);
+              const isAdjustingThis = adjustingAngle === slot.key;
+              const slotTraces = getDisplayTracesForAngle(
+                activeRecord,
+                slot.key
+              );
+              const useAutoFallback =
+                !isAdjustingThis && isAngleUsingFallback(activeRecord, slot.key);
 
               return (
                 <div
@@ -1585,7 +1775,9 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                     if (file) void handleUploadFile(slot.key, file);
                   }}
                   className={`flex flex-col rounded-xl overflow-hidden border transition-colors ${
-                    isDragOver
+                    isAdjustingThis
+                      ? "border-emerald-500 ring-2 ring-emerald-500/25 bg-[#F8FAFC] dark:bg-[#0B0B0D]"
+                      : isDragOver
                       ? "border-[#FF6B00] bg-[#FFF7ED] dark:bg-[#1E140D]"
                       : "border-[#E2E8F0] dark:border-[#26262B] bg-[#F8FAFC] dark:bg-[#0B0B0D]"
                   }`}
@@ -1640,10 +1832,12 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                           photoDate
                         )})`}
                         traces={slotTraces}
+                        usingFallbackTraces={useAutoFallback}
                         showTraces={showTraces}
                         idealConfig={buildIdealConfig(
                           slot.key,
-                          activeRecord.weightKg
+                          activeRecord.weightKg,
+                          activeRecord.id
                         )}
                         highlightedKey={highlightedKey}
                         onSelectTrace={(key) =>
@@ -1651,7 +1845,13 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                             prev === key ? null : key
                           )
                         }
-                        onImageClick={() => setLightboxAngle(slot.key)}
+                        onImageClick={
+                          isAdjustingThis
+                            ? undefined
+                            : () => setLightboxAngle(slot.key)
+                        }
+                        adjustMode={isAdjustingThis}
+                        onAdjustTraces={(next) => setDraftTraces(next)}
                         compact
                       />
                     ) : (
@@ -1688,19 +1888,120 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                     )}
                   </div>
 
-                  {/* Clean Action Footer Bar BELOW Photo (never covers calf/leg traces!) */}
-                  {photoSrc && (
-                    <div className="px-3 py-2 border-t border-[#E2E8F0] dark:border-[#26262B] bg-white dark:bg-[#151518] flex items-center justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setLightboxAngle(slot.key)}
-                        className="min-h-[34px] px-2.5 py-1 rounded-lg bg-[#F8FAFC] dark:bg-[#0B0B0D] hover:border-[#FF6B00]/60 border border-[#E2E8F0] dark:border-[#26262B] text-[#0F172A] dark:text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-                      >
-                        <Expand className="w-3.5 h-3.5 text-[#FF6B00]" />
-                        <span>Ampliar</span>
-                      </button>
+                  {/* Live 100% On-Photo Calibration Bar (when Adjusting) */}
+                  {photoSrc && isAdjustingThis && (
+                    <div className="px-3 py-2.5 border-t border-emerald-500/40 bg-emerald-50/90 dark:bg-emerald-950/35 space-y-2">
+                      <p className="text-[11px] font-semibold text-emerald-900 dark:text-emerald-200 leading-snug">
+                        Arraste a sombra verde ou os pontos coloridos direto sobre o seu corpo:
+                      </p>
 
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleTransformDraft({ scaleX: 0.94 })}
+                          title="Estreitar largura"
+                          className="min-h-[30px] px-2 py-1 rounded-lg bg-white dark:bg-[#151518] border border-[#E2E8F0] dark:border-[#26262B] text-[11px] font-bold text-[#0F172A] dark:text-white hover:border-emerald-500 cursor-pointer whitespace-nowrap"
+                        >
+                          Larg −
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleTransformDraft({ scaleX: 1.06 })}
+                          title="Alargar largura"
+                          className="min-h-[30px] px-2 py-1 rounded-lg bg-white dark:bg-[#151518] border border-[#E2E8F0] dark:border-[#26262B] text-[11px] font-bold text-[#0F172A] dark:text-white hover:border-emerald-500 cursor-pointer whitespace-nowrap"
+                        >
+                          Larg +
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleTransformDraft({ scaleY: 0.95 })}
+                          title="Diminuir altura"
+                          className="min-h-[30px] px-2 py-1 rounded-lg bg-white dark:bg-[#151518] border border-[#E2E8F0] dark:border-[#26262B] text-[11px] font-bold text-[#0F172A] dark:text-white hover:border-emerald-500 cursor-pointer whitespace-nowrap"
+                        >
+                          Alt −
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleTransformDraft({ scaleY: 1.05 })}
+                          title="Aumentar altura"
+                          className="min-h-[30px] px-2 py-1 rounded-lg bg-white dark:bg-[#151518] border border-[#E2E8F0] dark:border-[#26262B] text-[11px] font-bold text-[#0F172A] dark:text-white hover:border-emerald-500 cursor-pointer whitespace-nowrap"
+                        >
+                          Alt +
+                        </button>
+                        {slot.key === "side" && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleToggleSideFacing(activeRecord.id)
+                            }
+                            title="Inverter direção do perfil lateral"
+                            className="min-h-[30px] px-2 py-1 rounded-lg bg-white dark:bg-[#151518] border border-[#E2E8F0] dark:border-[#26262B] text-[11px] font-bold text-emerald-700 dark:text-emerald-400 hover:border-emerald-500 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                          >
+                            <FlipHorizontal2 className="w-3 h-3" />
+                            <span>Virar</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void handleResetDraftTraces(slot.key)}
+                          title="Centralizar automaticamente"
+                          className="min-h-[30px] px-2 py-1 rounded-lg bg-white dark:bg-[#151518] border border-[#E2E8F0] dark:border-[#26262B] text-[11px] font-semibold text-[#475569] dark:text-[#A1A1AA] hover:text-[#0F172A] dark:hover:text-white inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>Auto</span>
+                        </button>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={handleCancelAdjustAngle}
+                          className="min-h-[34px] px-2.5 py-1 rounded-lg bg-white dark:bg-[#151518] border border-[#E2E8F0] dark:border-[#26262B] text-xs font-semibold text-[#475569] dark:text-[#A1A1AA] hover:text-[#0F172A] dark:hover:text-white cursor-pointer whitespace-nowrap"
+                        >
+                          Cancelar
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isSavingAlignment}
+                          onClick={() => void handleSaveAdjustedTraces()}
+                          className="min-h-[34px] px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-60"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>
+                            {isSavingAlignment ? "Salvando..." : "Salvar 100%"}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Clean Action Footer Bar BELOW Photo (never covers calf/leg traces!) */}
+                  {photoSrc && !isAdjustingThis && (
+                    <div className="px-3 py-2 border-t border-[#E2E8F0] dark:border-[#26262B] bg-white dark:bg-[#151518] flex items-center justify-between gap-1.5">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => setLightboxAngle(slot.key)}
+                          className="min-h-[34px] px-2.5 py-1 rounded-lg bg-[#F8FAFC] dark:bg-[#0B0B0D] hover:border-[#FF6B00]/60 border border-[#E2E8F0] dark:border-[#26262B] text-[#0F172A] dark:text-white text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          <Expand className="w-3.5 h-3.5 text-[#FF6B00]" />
+                          <span>Ampliar</span>
+                        </button>
+
+                        {slotTraces.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => void handleStartAdjustAngle(slot.key)}
+                            title="Alinhar sombra verde e traços 100% em cima do corpo"
+                            className="min-h-[34px] px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-600 border border-emerald-300/80 dark:border-emerald-700/60 hover:border-emerald-600 text-emerald-700 dark:text-emerald-300 hover:text-white text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            <Move className="w-3.5 h-3.5" />
+                            <span>Ajustar</span>
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
                           onClick={() => fileInputRefs.current[slot.key]?.click()}
@@ -2263,7 +2564,32 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                 )}
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {getTracesForAngle(activeRecord, lightboxAngle).length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (adjustingAngle === lightboxAngle) {
+                        handleCancelAdjustAngle();
+                      } else {
+                        void handleStartAdjustAngle(lightboxAngle);
+                      }
+                    }}
+                    className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                      adjustingAngle === lightboxAngle
+                        ? "bg-emerald-500 text-[#0B0B0D]"
+                        : "bg-emerald-600/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-600 hover:text-white"
+                    }`}
+                  >
+                    <Move className="w-3.5 h-3.5" />
+                    <span>
+                      {adjustingAngle === lightboxAngle
+                        ? "Ajustando..."
+                        : "Ajustar 100%"}
+                    </span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => setShowIdealShadow((prev) => !prev)}
@@ -2317,45 +2643,130 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
               </div>
             </div>
 
-            <div className="bg-black flex-1 min-h-[320px] h-[68vh] max-h-[68vh] w-full overflow-hidden">
+            <div className="bg-black flex-1 min-h-[320px] h-[66vh] max-h-[66vh] w-full overflow-hidden">
               <AnnotatedProgressPhoto
                 src={activeRecord.photos[lightboxAngle]!}
                 alt={`Foto ampliada ${lightboxAngle}`}
-                traces={getTracesForAngle(activeRecord, lightboxAngle)}
+                traces={getDisplayTracesForAngle(activeRecord, lightboxAngle)}
+                usingFallbackTraces={
+                  adjustingAngle !== lightboxAngle &&
+                  isAngleUsingFallback(activeRecord, lightboxAngle)
+                }
                 showTraces={showTraces}
                 idealConfig={buildIdealConfig(
                   lightboxAngle,
-                  activeRecord.weightKg
+                  activeRecord.weightKg,
+                  activeRecord.id
                 )}
                 highlightedKey={highlightedKey}
                 onSelectTrace={(key) =>
                   setHighlightedKey((prev) => (prev === key ? null : key))
                 }
+                adjustMode={adjustingAngle === lightboxAngle}
+                onAdjustTraces={(next) => setDraftTraces(next)}
                 compact={false}
               />
             </div>
 
-            <div className="px-4 py-3 border-t border-[#26262B] flex items-center justify-center gap-2">
-              {PHOTO_ANGLES.map((a) => {
-                const hasPhoto = Boolean(activeRecord.photos[a.key]);
-                const active = lightboxAngle === a.key;
-                return (
+            {adjustingAngle === lightboxAngle ? (
+              <div className="px-4 py-3 border-t border-emerald-500/40 bg-emerald-950/40 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
-                    key={a.key}
                     type="button"
-                    disabled={!hasPhoto}
-                    onClick={() => setLightboxAngle(a.key)}
-                    className={`min-h-[36px] px-4 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
-                      active
-                        ? "bg-[#FF6B00] text-white"
-                        : "bg-[#1C1C21] text-[#D4D4D8] hover:text-white"
-                    }`}
+                    onClick={() => handleTransformDraft({ scaleX: 0.94 })}
+                    className="min-h-[32px] px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
                   >
-                    {a.label}
+                    Larg −
                   </button>
-                );
-              })}
-            </div>
+                  <button
+                    type="button"
+                    onClick={() => handleTransformDraft({ scaleX: 1.06 })}
+                    className="min-h-[32px] px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+                  >
+                    Larg +
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleTransformDraft({ scaleY: 0.95 })}
+                    className="min-h-[32px] px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+                  >
+                    Alt −
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleTransformDraft({ scaleY: 1.05 })}
+                    className="min-h-[32px] px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+                  >
+                    Alt +
+                  </button>
+                  {lightboxAngle === "side" && (
+                    <button
+                      type="button"
+                      onClick={() => handleToggleSideFacing(activeRecord.id)}
+                      className="min-h-[32px] px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-500/40 hover:bg-emerald-500/30 text-emerald-300 text-xs font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      <FlipHorizontal2 className="w-3.5 h-3.5" />
+                      <span>Virar Lado</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handleResetDraftTraces(lightboxAngle)}
+                    className="min-h-[32px] px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[#D4D4D8] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Auto</span>
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleCancelAdjustAngle}
+                    className="min-h-[34px] px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[#D4D4D8] text-xs font-semibold cursor-pointer whitespace-nowrap"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSavingAlignment}
+                    onClick={() => void handleSaveAdjustedTraces()}
+                    className="min-h-[34px] px-3.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-[#0B0B0D] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-60"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>
+                      {isSavingAlignment ? "Salvando..." : "Salvar 100%"}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="px-4 py-3 border-t border-[#26262B] flex items-center justify-center gap-2">
+                {PHOTO_ANGLES.map((a) => {
+                  const hasPhoto = Boolean(activeRecord.photos[a.key]);
+                  const active = lightboxAngle === a.key;
+                  return (
+                    <button
+                      key={a.key}
+                      type="button"
+                      disabled={!hasPhoto}
+                      onClick={() => {
+                        setAdjustingAngle(null);
+                        setDraftTraces(null);
+                        setLightboxAngle(a.key);
+                      }}
+                      className={`min-h-[36px] px-4 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                        active
+                          ? "bg-[#FF6B00] text-white"
+                          : "bg-[#1C1C21] text-[#D4D4D8] hover:text-white"
+                      }`}
+                    >
+                      {a.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       )}

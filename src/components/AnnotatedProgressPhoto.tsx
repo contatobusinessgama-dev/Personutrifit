@@ -37,6 +37,7 @@ export interface IdealBodyOverlayConfig {
   sex: "M" | "F";
   primaryGoal: string;
   showIdealShadow: boolean;
+  sideFacing?: "left" | "right";
 }
 
 export interface ZoneTargetItem {
@@ -79,6 +80,157 @@ function normalizeText(raw: string): string {
     .toLowerCase()
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "");
+}
+
+/**
+ * Transforms an array of normalized (0..1000) circumference trace lines
+ * around their collective center so users can shift or scale overlays 100% onto their photo.
+ */
+export function transformTraceLines(
+  traces: CircumferenceTraceLine[],
+  transform: { dx?: number; dy?: number; scaleX?: number; scaleY?: number }
+): CircumferenceTraceLine[] {
+  if (!traces.length) return [];
+  const dx = transform.dx ?? 0;
+  const dy = transform.dy ?? 0;
+  const scaleX = transform.scaleX ?? 1;
+  const scaleY = transform.scaleY ?? 1;
+
+  const minX = Math.min(...traces.map((t) => t.x1));
+  const maxX = Math.max(...traces.map((t) => t.x2));
+  const minY = Math.min(...traces.map((t) => t.y));
+  const maxY = Math.max(...traces.map((t) => t.y));
+  const centerX = (minX + maxX) / 2;
+  const centerY = (minY + maxY) / 2;
+
+  return traces.map((t) => {
+    const nx1 = clamp(Math.round(centerX + (t.x1 - centerX) * scaleX + dx), 20, 960);
+    const nx2 = clamp(Math.round(centerX + (t.x2 - centerX) * scaleX + dx), 45, 980);
+    const left = Math.min(nx1, nx2);
+    const right = Math.max(left + 26, Math.max(nx1, nx2));
+    const ny = clamp(Math.round(centerY + (t.y - centerY) * scaleY + dy), 40, 960);
+    return {
+      ...t,
+      x1: left,
+      x2: Math.min(980, right),
+      y: ny,
+    };
+  });
+}
+
+/**
+ * Lightweight client-side foreground detector for older photos that lack AI overlay coordinates.
+ * Estimates the person's horizontal center (0..1000) and torso width from edge-background contrast
+ * so even fallback traces automatically snap onto the real person instead of hardcoded x=500.
+ */
+function estimateBodyHorizontalBoundsFromImage(
+  img: HTMLImageElement
+): { centerX: number; halfWidth: number } | null {
+  try {
+    const w = 64;
+    const h = 84;
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, w, h);
+    const data = ctx.getImageData(0, 0, w, h).data;
+
+    // Sample average background RGB from left/right outer strips (columns 0..3 and w-4..w-1)
+    let bgR = 0;
+    let bgG = 0;
+    let bgB = 0;
+    let bgCount = 0;
+    for (let y = Math.floor(h * 0.14); y < Math.floor(h * 0.85); y++) {
+      for (const x of [0, 1, 2, w - 3, w - 2, w - 1]) {
+        const idx = (y * w + x) * 4;
+        bgR += data[idx];
+        bgG += data[idx + 1];
+        bgB += data[idx + 2];
+        bgCount++;
+      }
+    }
+    if (bgCount === 0) return null;
+    bgR /= bgCount;
+    bgG /= bgCount;
+    bgB /= bgCount;
+
+    // Compute foreground weight per column inside torso/leg band (y = 22%..78%)
+    const colScores = new Float32Array(w);
+    let maxScore = 0;
+    for (let x = 3; x < w - 3; x++) {
+      let sum = 0;
+      for (let y = Math.floor(h * 0.22); y < Math.floor(h * 0.78); y++) {
+        const idx = (y * w + x) * 4;
+        const dr = data[idx] - bgR;
+        const dg = data[idx + 1] - bgG;
+        const db = data[idx + 2] - bgB;
+        const dist = Math.sqrt(dr * dr + dg * dg + db * db);
+        if (dist > 34) sum += dist;
+      }
+      colScores[x] = sum;
+      if (sum > maxScore) maxScore = sum;
+    }
+
+    if (maxScore <= 0) return null;
+    const threshold = maxScore * 0.34;
+    let weightedX = 0;
+    let totalW = 0;
+    let leftCol = w;
+    let rightCol = 0;
+    for (let x = 3; x < w - 3; x++) {
+      if (colScores[x] >= threshold) {
+        weightedX += x * colScores[x];
+        totalW += colScores[x];
+        if (x < leftCol) leftCol = x;
+        if (x > rightCol) rightCol = x;
+      }
+    }
+    if (totalW <= 0 || rightCol <= leftCol) return null;
+
+    const rawCenter = ((weightedX / totalW) / w) * 1000;
+    const rawSpan = ((rightCol - leftCol) / w) * 1000;
+    if (rawSpan < 140 || rawSpan > 780) return null;
+
+    return {
+      centerX: clamp(Math.round(rawCenter), 240, 760),
+      halfWidth: clamp(Math.round(rawSpan * 0.44), 105, 290),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Loads a photo URL and applies the same foreground-bounds auto-centering used during preview,
+ * so interactive calibration ("Ajustar") starts seamlessly from where the overlay already sits.
+ */
+export async function autoAlignTracesToImage(
+  src: string,
+  traces: CircumferenceTraceLine[]
+): Promise<CircumferenceTraceLine[]> {
+  if (!src || !traces.length) return traces;
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.crossOrigin = "anonymous";
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("load failed"));
+      el.src = src;
+    });
+    const bounds = estimateBodyHorizontalBoundsFromImage(img);
+    if (!bounds) return traces;
+    const minX = Math.min(...traces.map((t) => t.x1));
+    const maxX = Math.max(...traces.map((t) => t.x2));
+    const currentCenter = (minX + maxX) / 2;
+    const currentHalfW = Math.max(60, (maxX - minX) / 2);
+    const dx = bounds.centerX - currentCenter;
+    const scaleX = clamp(bounds.halfWidth / currentHalfW, 0.78, 1.32);
+    return transformTraceLines(traces, { dx, scaleX });
+  } catch {
+    return traces;
+  }
 }
 
 /**
@@ -125,35 +277,36 @@ export function computeIdealBodyTarget(params: {
   const ratioMag = clamp(Math.abs(weightDeltaKg) / safeWeight, 0.04, 0.24);
   const isFemale = params.sex === "F";
 
+  // Keep shoulders, hips & legs hugging closely over the real body while waist/abdomen show the goal delta clearly
   let zoneScale = {
-    neck: 0.98,
-    chest: isFemale ? 1.01 : 1.04,
+    neck: 0.99,
+    chest: isFemale ? 1.01 : 1.03,
     waist: 0.92,
     abdomen: 0.9,
-    hip: isFemale ? 1.03 : 0.97,
-    thigh: 1.02,
-    calf: 1.01,
+    hip: isFemale ? 1.02 : 0.97,
+    thigh: 1.01,
+    calf: 1.0,
   };
 
   if (mode === "lose") {
     zoneScale = {
-      neck: 1 - Math.min(0.08, ratioMag * 0.35),
-      chest: 1 - Math.min(0.07, ratioMag * 0.3),
-      waist: 1 - Math.min(0.26, ratioMag * 1.3 + 0.06),
-      abdomen: 1 - Math.min(0.28, ratioMag * 1.45 + 0.07),
-      hip: 1 - Math.min(isFemale ? 0.14 : 0.17, ratioMag * (isFemale ? 0.72 : 0.9) + 0.03),
-      thigh: 1 - Math.min(0.12, ratioMag * 0.6 + 0.02),
-      calf: 1 - Math.min(0.05, ratioMag * 0.25),
+      neck: 1 - Math.min(0.05, ratioMag * 0.25),
+      chest: 1 - Math.min(0.05, ratioMag * 0.22),
+      waist: 1 - Math.min(0.2, ratioMag * 1.05 + 0.04),
+      abdomen: 1 - Math.min(0.23, ratioMag * 1.2 + 0.05),
+      hip: 1 - Math.min(isFemale ? 0.1 : 0.12, ratioMag * (isFemale ? 0.55 : 0.65) + 0.02),
+      thigh: 1 - Math.min(0.08, ratioMag * 0.42 + 0.015),
+      calf: 1 - Math.min(0.04, ratioMag * 0.2),
     };
   } else if (mode === "gain") {
     zoneScale = {
-      neck: 1 + Math.min(0.06, ratioMag * 0.3),
-      chest: 1 + Math.min(isFemale ? 0.1 : 0.16, ratioMag * (isFemale ? 0.55 : 0.9) + 0.05),
-      waist: 1 + Math.min(0.03, ratioMag * 0.12),
+      neck: 1 + Math.min(0.05, ratioMag * 0.25),
+      chest: 1 + Math.min(isFemale ? 0.09 : 0.14, ratioMag * (isFemale ? 0.5 : 0.8) + 0.04),
+      waist: 1 + Math.min(0.02, ratioMag * 0.1),
       abdomen: 0.99,
-      hip: 1 + Math.min(isFemale ? 0.16 : 0.09, ratioMag * (isFemale ? 0.9 : 0.5) + 0.04),
-      thigh: 1 + Math.min(0.15, ratioMag * 0.85 + 0.04),
-      calf: 1 + Math.min(0.1, ratioMag * 0.5 + 0.03),
+      hip: 1 + Math.min(isFemale ? 0.14 : 0.08, ratioMag * (isFemale ? 0.8 : 0.45) + 0.03),
+      thigh: 1 + Math.min(0.13, ratioMag * 0.72 + 0.03),
+      calf: 1 + Math.min(0.08, ratioMag * 0.42 + 0.02),
     };
   }
 
@@ -196,7 +349,7 @@ export function computeIdealBodyTarget(params: {
     mode === "gain"
       ? 1 + Math.min(0.14, ratioMag * 0.75 + 0.04)
       : mode === "lose"
-      ? 1 - Math.min(0.06, ratioMag * 0.3)
+      ? 1 - Math.min(0.05, ratioMag * 0.25)
       : 1.03;
   const armCalc = buildCmDelta(est?.armRightCm, armScale, 24, 58);
 
@@ -313,43 +466,103 @@ export function computeIdealBodyTarget(params: {
 
 /**
  * Generates proportional fallback traces from saved AI measurements
- * if a record has measurements without explicit angle overlay coordinates,
- * ensuring circumference traces ALWAYS remain visible on top of the photo.
+ * if a record has measurements without explicit angle overlay coordinates.
  */
 export function buildFallbackTracesForAngle(
   angle: PhotoAngle,
-  est?: AiBodyMeasurementsEstimate
+  est?: AiBodyMeasurementsEstimate,
+  detectedBounds?: { centerX: number; halfWidth: number } | null
 ): CircumferenceTraceLine[] {
   if (!est) return [];
+  const cx = detectedBounds?.centerX ?? 500;
+  const hw = detectedBounds?.halfWidth ?? (angle === "side" ? 135 : 185);
+  const mk = (
+    key: CircumferenceKey,
+    label: string,
+    cm: number,
+    leftRatio: number,
+    rightRatio: number,
+    y: number
+  ): CircumferenceTraceLine => ({
+    key,
+    label,
+    cm,
+    x1: clamp(Math.round(cx - hw * leftRatio), 30, 930),
+    x2: clamp(Math.round(cx + hw * rightRatio), 70, 970),
+    y,
+  });
+
   if (angle === "front") {
     return [
-      { key: "neckCm", label: "Pescoço", cm: est.neckCm, x1: 445, x2: 555, y: 215 },
-      { key: "chestCm", label: "Peito", cm: est.chestCm, x1: 345, x2: 655, y: 318 },
-      { key: "waistCm", label: "Cintura", cm: est.waistCm, x1: 375, x2: 625, y: 425 },
-      { key: "abdomenCm", label: "Barriga", cm: est.abdomenCm, x1: 365, x2: 635, y: 482 },
-      { key: "hipCm", label: "Quadril", cm: est.hipCm, x1: 345, x2: 655, y: 552 },
-      { key: "thighRightCm", label: "Coxa D", cm: est.thighRightCm, x1: 360, x2: 492, y: 668 },
-      { key: "thighLeftCm", label: "Coxa E", cm: est.thighLeftCm, x1: 508, x2: 640, y: 668 },
-      { key: "calfCm", label: "Panturrilha", cm: est.calfCm, x1: 525, x2: 620, y: 830 },
+      mk("neckCm", "Pescoço", est.neckCm, 0.34, 0.34, 215),
+      mk("chestCm", "Peito", est.chestCm, 1.0, 1.0, 315),
+      mk("waistCm", "Cintura", est.waistCm, 0.86, 0.86, 425),
+      mk("abdomenCm", "Barriga", est.abdomenCm, 0.92, 0.92, 485),
+      mk("hipCm", "Quadril", est.hipCm, 0.98, 0.98, 558),
+      {
+        key: "thighRightCm",
+        label: "Coxa D",
+        cm: est.thighRightCm,
+        x1: clamp(Math.round(cx - hw * 0.92), 30, 920),
+        x2: clamp(Math.round(cx - hw * 0.08), 60, 940),
+        y: 675,
+      },
+      {
+        key: "thighLeftCm",
+        label: "Coxa E",
+        cm: est.thighLeftCm,
+        x1: clamp(Math.round(cx + hw * 0.08), 50, 940),
+        x2: clamp(Math.round(cx + hw * 0.92), 80, 970),
+        y: 675,
+      },
+      {
+        key: "calfCm",
+        label: "Panturrilha",
+        cm: est.calfCm,
+        x1: clamp(Math.round(cx + hw * 0.14), 50, 940),
+        x2: clamp(Math.round(cx + hw * 0.68), 80, 970),
+        y: 830,
+      },
     ];
   }
   if (angle === "side") {
     return [
-      { key: "chestCm", label: "Peito", cm: est.chestCm, x1: 390, x2: 615, y: 318 },
-      { key: "waistCm", label: "Cintura", cm: est.waistCm, x1: 405, x2: 605, y: 428 },
-      { key: "abdomenCm", label: "Barriga", cm: est.abdomenCm, x1: 392, x2: 628, y: 485 },
-      { key: "hipCm", label: "Quadril", cm: est.hipCm, x1: 382, x2: 622, y: 555 },
-      { key: "thighRightCm", label: "Coxa", cm: est.thighRightCm, x1: 412, x2: 595, y: 672 },
-      { key: "calfCm", label: "Panturrilha", cm: est.calfCm, x1: 440, x2: 562, y: 832 },
+      mk("chestCm", "Peito", est.chestCm, 0.95, 0.85, 318),
+      mk("waistCm", "Cintura", est.waistCm, 0.9, 0.82, 428),
+      mk("abdomenCm", "Barriga", est.abdomenCm, 1.04, 0.82, 488),
+      mk("hipCm", "Quadril", est.hipCm, 0.85, 0.95, 560),
+      mk("thighRightCm", "Coxa", est.thighRightCm, 0.72, 0.72, 678),
+      mk("calfCm", "Panturrilha", est.calfCm, 0.48, 0.54, 832),
     ];
   }
   return [
-    { key: "chestCm", label: "Dorsal", cm: est.chestCm, x1: 342, x2: 658, y: 318 },
-    { key: "waistCm", label: "Cintura", cm: est.waistCm, x1: 378, x2: 622, y: 432 },
-    { key: "hipCm", label: "Glúteos", cm: est.hipCm, x1: 348, x2: 652, y: 552 },
-    { key: "thighRightCm", label: "Coxa D", cm: est.thighRightCm, x1: 360, x2: 492, y: 668 },
-    { key: "thighLeftCm", label: "Coxa E", cm: est.thighLeftCm, x1: 508, x2: 640, y: 668 },
-    { key: "calfCm", label: "Panturrilha", cm: est.calfCm, x1: 525, x2: 620, y: 830 },
+    mk("chestCm", "Dorsal", est.chestCm, 1.0, 1.0, 315),
+    mk("waistCm", "Cintura", est.waistCm, 0.86, 0.86, 430),
+    mk("hipCm", "Glúteos", est.hipCm, 0.98, 0.98, 558),
+    {
+      key: "thighRightCm",
+      label: "Coxa D",
+      cm: est.thighRightCm,
+      x1: clamp(Math.round(cx - hw * 0.92), 30, 920),
+      x2: clamp(Math.round(cx - hw * 0.08), 60, 940),
+      y: 675,
+    },
+    {
+      key: "thighLeftCm",
+      label: "Coxa E",
+      cm: est.thighLeftCm,
+      x1: clamp(Math.round(cx + hw * 0.08), 50, 940),
+      x2: clamp(Math.round(cx + hw * 0.92), 80, 970),
+      y: 675,
+    },
+    {
+      key: "calfCm",
+      label: "Panturrilha",
+      cm: est.calfCm,
+      x1: clamp(Math.round(cx + hw * 0.14), 50, 940),
+      x2: clamp(Math.round(cx + hw * 0.68), 80, 970),
+      y: 830,
+    },
   ];
 }
 
@@ -367,6 +580,45 @@ interface IdealGeometry {
   }[];
   badgeText: string;
   mode: IdealGoalMode;
+}
+
+function buildSmoothChain(pts: [number, number][]): string {
+  let seg = "";
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [x0, y0] = pts[i];
+    const [x1, y1] = pts[i + 1];
+    const midY = (y0 + y1) / 2;
+    seg += ` C ${x0.toFixed(1)} ${midY.toFixed(1)}, ${x1.toFixed(1)} ${midY.toFixed(
+      1
+    )}, ${x1.toFixed(1)} ${y1.toFixed(1)}`;
+  }
+  return seg;
+}
+
+function inferSideFacing(
+  byKey: Map<CircumferenceKey, CircumferenceTraceLine>,
+  explicit?: "left" | "right"
+): "left" | "right" {
+  if (explicit === "left" || explicit === "right") return explicit;
+  const abd = byKey.get("abdomenCm");
+  const hip = byKey.get("hipCm");
+  const chest = byKey.get("chestCm");
+  if (abd && hip) {
+    // If abdomen's left edge extends further left than hip's left edge, belly faces LEFT
+    const leftDiff = hip.x1 - abd.x1;
+    const rightDiff = abd.x2 - hip.x2;
+    if (Math.abs(leftDiff - rightDiff) >= 6) {
+      return leftDiff >= rightDiff ? "left" : "right";
+    }
+  }
+  if (chest && hip) {
+    const chestMid = (chest.x1 + chest.x2) / 2;
+    const hipMid = (hip.x1 + hip.x2) / 2;
+    if (Math.abs(chestMid - hipMid) >= 6) {
+      return chestMid <= hipMid ? "left" : "right";
+    }
+  }
+  return "left";
 }
 
 function buildIdealGeometry(
@@ -388,7 +640,7 @@ function buildIdealGeometry(
     byKey.set(t.key, t);
   }
 
-  // Determine torso centerline in viewBox pixels
+  // Compute exact per-band center & half-width directly from the actual trace endpoints
   const torsoKeys: CircumferenceKey[] = [
     "neckCm",
     "chestCm",
@@ -407,8 +659,8 @@ function buildIdealGeometry(
     centerSamples.length > 0
       ? clamp(
           centerSamples.reduce((a, b) => a + b, 0) / centerSamples.length,
-          vbW * 0.25,
-          vbW * 0.75
+          vbW * 0.18,
+          vbW * 0.82
         )
       : vbW * 0.5;
 
@@ -420,236 +672,344 @@ function buildIdealGeometry(
     const tr = byKey.get(key);
     if (tr) {
       const sy = (tr.y / 1000) * vbH;
-      const halfW = Math.max(24, (((tr.x2 - tr.x1) / 1000) * vbW) / 2);
-      return { y: sy, halfW, fromTrace: true };
+      const lx = (tr.x1 / 1000) * vbW;
+      const rx = (tr.x2 / 1000) * vbW;
+      const bandCx = (lx + rx) / 2;
+      const halfW = Math.max(24, (rx - lx) / 2);
+      return { y: sy, lx, rx, cx: bandCx, halfW, fromTrace: true };
     }
+    const halfW = fallbackHalfWNorm * vbW;
     return {
       y: fallbackYNorm * vbH,
-      halfW: fallbackHalfWNorm * vbW,
+      lx: cx - halfW,
+      rx: cx + halfW,
+      cx,
+      halfW,
       fromTrace: false,
     };
   };
 
   const isSide = config.angle === "side";
 
-  const chest = getBand("chestCm", 0.31, isSide ? 0.115 : 0.165);
-  const neck = getBand("neckCm", Math.max(0.16, chest.y / vbH - 0.105), 0.055);
-  const waist = getBand("waistCm", Math.min(0.5, chest.y / vbH + 0.11), isSide ? 0.105 : 0.13);
+  const chest = getBand("chestCm", 0.31, isSide ? 0.13 : 0.19);
+  const neck = getBand("neckCm", Math.max(0.16, chest.y / vbH - 0.105), 0.065);
+  const waist = getBand(
+    "waistCm",
+    Math.min(0.5, chest.y / vbH + 0.11),
+    isSide ? 0.12 : 0.16
+  );
   const abdomen = getBand(
     "abdomenCm",
     Math.min(0.56, waist.y / vbH + 0.055),
-    isSide ? 0.115 : 0.138
+    isSide ? 0.135 : 0.175
   );
-  const hip = getBand("hipCm", Math.min(0.64, abdomen.y / vbH + 0.068), isSide ? 0.12 : 0.155);
+  const hip = getBand(
+    "hipCm",
+    Math.min(0.64, abdomen.y / vbH + 0.068),
+    isSide ? 0.135 : 0.185
+  );
 
-  // Thigh outer half-width (combining left & right thighs when present)
-  const thighR = byKey.get("thighRightCm");
-  const thighL = byKey.get("thighLeftCm");
+  // Separate left/right leg anchor geometry for Front & Back so legs NEVER fuse into a single cone!
+  const thighR = byKey.get("thighRightCm"); // screen-left thigh
+  const thighL = byKey.get("thighLeftCm"); // screen-right thigh
   let thighY = Math.min(vbH * 0.76, hip.y + vbH * 0.115);
-  let thighHalfW = (isSide ? 0.095 : 0.145) * vbW;
-  if (thighR && thighL && !isSide) {
-    thighY = (((thighR.y + thighL.y) / 2) / 1000) * vbH;
-    const minX = Math.min(thighR.x1, thighL.x1);
-    const maxX = Math.max(thighR.x2, thighL.x2);
-    thighHalfW = Math.max(40, (((maxX - minX) / 1000) * vbW) / 2);
-  } else if (thighR || thighL) {
-    const tr = (thighR || thighL)!;
-    thighY = (tr.y / 1000) * vbH;
-    thighHalfW = isSide
-      ? Math.max(30, (((tr.x2 - tr.x1) / 1000) * vbW) / 2)
-      : Math.max(45, (((tr.x2 - tr.x1) / 1000) * vbW) * 1.05);
+  let thighLeftOuterX = cx - hip.halfW * 0.94;
+  let thighLeftInnerX = cx - Math.max(12, hip.halfW * 0.08);
+  let thighRightInnerX = cx + Math.max(12, hip.halfW * 0.08);
+  let thighRightOuterX = cx + hip.halfW * 0.94;
+  let sideThighBand = getBand("thighRightCm", Math.min(0.74, hip.y / vbH + 0.12), 0.105);
+
+  if (!isSide) {
+    if (thighR && thighL) {
+      thighY = (((thighR.y + thighL.y) / 2) / 1000) * vbH;
+      const leftLeg = thighR.x1 <= thighL.x1 ? thighR : thighL;
+      const rightLeg = thighR.x1 <= thighL.x1 ? thighL : thighR;
+      thighLeftOuterX = (leftLeg.x1 / 1000) * vbW;
+      thighLeftInnerX = (leftLeg.x2 / 1000) * vbW;
+      thighRightInnerX = (rightLeg.x1 / 1000) * vbW;
+      thighRightOuterX = (rightLeg.x2 / 1000) * vbW;
+      // Ensure clean visible gap between inner thighs
+      const legMid = (thighLeftOuterX + thighRightOuterX) / 2;
+      if (thighRightInnerX - thighLeftInnerX < 14) {
+        thighLeftInnerX = legMid - 8;
+        thighRightInnerX = legMid + 8;
+      }
+    } else if (thighR || thighL) {
+      const tr = (thighR || thighL)!;
+      thighY = (tr.y / 1000) * vbH;
+      const wLeg = Math.max(46, ((tr.x2 - tr.x1) / 1000) * vbW);
+      const halfSpan = Math.max(hip.halfW * 0.92, wLeg * 1.08);
+      thighLeftOuterX = cx - halfSpan;
+      thighLeftInnerX = cx - 10;
+      thighRightInnerX = cx + 10;
+      thighRightOuterX = cx + halfSpan;
+    }
+  } else if (thighL && !thighR) {
+    sideThighBand = getBand("thighLeftCm", Math.min(0.74, hip.y / vbH + 0.12), 0.105);
   }
 
   const calfBand = getBand(
     "calfCm",
-    Math.min(0.88, thighY / vbH + 0.145),
-    isSide ? 0.06 : 0.105
+    Math.min(0.87, thighY / vbH + 0.145),
+    isSide ? 0.068 : 0.075
   );
-  const calfHalfW = isSide
-    ? calfBand.halfW
-    : calfBand.fromTrace
-    ? Math.max(calfBand.halfW * 1.3, thighHalfW * 0.66)
-    : calfBand.halfW;
 
   const s = target.zoneScale;
 
-  // Vertical anchor points ensuring strict monotonic top -> bottom progression
-  const yHead = clamp(neck.y - vbH * 0.075, vbH * 0.06, vbH * 0.24);
+  // Monotonic top -> bottom anchor heights
+  const yHead = clamp(neck.y - vbH * 0.08, vbH * 0.05, vbH * 0.24);
   const yNeck = clamp(neck.y, yHead + 24, vbH * 0.3);
-  const yShoulder = clamp(yNeck + (chest.y - yNeck) * 0.45, yNeck + 18, chest.y - 8);
+  const yShoulder = clamp(
+    yNeck + (chest.y - yNeck) * 0.42,
+    yNeck + 16,
+    chest.y - 8
+  );
   const yChest = Math.max(yShoulder + 14, chest.y);
-  const yWaist = Math.max(yChest + 24, waist.y);
+  const yWaist = Math.max(yChest + 22, waist.y);
   const yAbdomen = Math.max(yWaist + 18, abdomen.y);
-  const yHip = Math.max(yAbdomen + 22, hip.y);
-  const yThigh = Math.max(yHip + 34, thighY);
-  const yCalf = clamp(Math.max(yThigh + 48, calfBand.y), yThigh + 48, vbH * 0.93);
-  const yAnkle = clamp(yCalf + vbH * 0.06, yCalf + 18, vbH * 0.97);
+  const yHip = Math.max(yAbdomen + 20, hip.y);
+  const yThigh = Math.max(yHip + 32, thighY);
+  const yCrotch = yHip + (yThigh - yHip) * 0.42;
+  const yCalf = clamp(
+    Math.max(yThigh + 46, calfBand.y),
+    yThigh + 46,
+    vbH * 0.92
+  );
+  const yAnkle = clamp(yCalf + vbH * 0.065, yCalf + 18, vbH * 0.975);
 
   let silhouettePath = "";
-  let shoulderBar = { x1: cx - 90, x2: cx + 90, y: yShoulder };
-  let hipBar = { x1: cx - 80, x2: cx + 80, y: yHip };
+  let shoulderBar = { x1: cx - 100, x2: cx + 100, y: yShoulder };
+  let hipBar = { x1: cx - 90, x2: cx + 90, y: yHip };
   const directionCues: IdealGeometry["directionCues"] = [];
 
   if (!isSide) {
-    // Symmetric Ideal Front / Back Silhouette fitted around the user's centerline
-    const wNeck = clamp(neck.halfW * s.neck, 24, vbW * 0.12);
+    // Anchor each horizontal slice to its REAL trace center (blended smoothly with torso cx)
+    const bandCenter = (bCx: number) => bCx * 0.72 + cx * 0.28;
+
+    const cNeck = bandCenter(neck.cx);
+    const cChest = bandCenter(chest.cx);
+    const cWaist = bandCenter(waist.cx);
+    const cAbdomen = bandCenter(abdomen.cx);
+    const cHip = bandCenter(hip.cx);
+
+    const wNeck = clamp(neck.halfW * s.neck, 26, vbW * 0.14);
     const wShoulder = clamp(
-      chest.halfW * (config.sex === "M" ? 1.12 : 1.04) * s.chest,
-      70,
-      vbW * 0.34
+      chest.halfW * (config.sex === "M" ? 1.14 : 1.05) * s.chest,
+      80,
+      vbW * 0.46
     );
-    const wChest = clamp(chest.halfW * s.chest, 62, vbW * 0.31);
-    const wWaist = clamp(waist.halfW * s.waist, 46, vbW * 0.28);
-    const wAbdomen = clamp(abdomen.halfW * s.abdomen, 48, vbW * 0.29);
-    const wHip = clamp(hip.halfW * s.hip, 60, vbW * 0.32);
-    const wThigh = clamp(thighHalfW * s.thigh, 54, vbW * 0.3);
-    const wCalf = clamp(calfHalfW * s.calf, 40, vbW * 0.24);
-    const wAnkle = clamp(wCalf * 0.65, 28, vbW * 0.18);
+    const wChest = clamp(chest.halfW * s.chest, 70, vbW * 0.44);
+    const wWaist = clamp(waist.halfW * s.waist, 52, vbW * 0.4);
+    const wAbdomen = clamp(abdomen.halfW * s.abdomen, 54, vbW * 0.42);
+    const wHip = clamp(hip.halfW * s.hip, 68, vbW * 0.44);
 
-    shoulderBar = { x1: cx - wShoulder, x2: cx + wShoulder, y: yShoulder };
-    hipBar = { x1: cx - wHip, x2: cx + wHip, y: yHip };
+    // Individual leg centers & widths anchored directly over the user's real left & right legs!
+    const leftLegCx = (thighLeftOuterX + thighLeftInnerX) / 2;
+    const rightLegCx = (thighRightInnerX + thighRightOuterX) / 2;
+    const crotchCx = (thighLeftInnerX + thighRightInnerX) / 2;
 
-    // Smooth anatomical left->bottom->right closed silhouette path
-    const rightPts: [number, number][] = [
-      [cx + wNeck, yNeck],
-      [cx + wShoulder, yShoulder],
-      [cx + wChest, yChest],
-      [cx + wWaist, yWaist],
-      [cx + wAbdomen, yAbdomen],
-      [cx + wHip, yHip],
-      [cx + wThigh, yThigh],
-      [cx + wCalf, yCalf],
-      [cx + wAnkle, yAnkle],
+    const leftThighHalfW = clamp(
+      ((thighLeftInnerX - thighLeftOuterX) / 2) * s.thigh,
+      26,
+      vbW * 0.21
+    );
+    const rightThighHalfW = clamp(
+      ((thighRightOuterX - thighRightInnerX) / 2) * s.thigh,
+      26,
+      vbW * 0.21
+    );
+
+    const legCalfBaseHalf = calfBand.fromTrace
+      ? clamp(calfBand.halfW * s.calf, 20, vbW * 0.13)
+      : clamp(((leftThighHalfW + rightThighHalfW) / 2) * 0.64, 20, vbW * 0.12);
+    const leftCalfHalfW = Math.min(leftThighHalfW * 0.82, legCalfBaseHalf);
+    const rightCalfHalfW = Math.min(rightThighHalfW * 0.82, legCalfBaseHalf);
+    const leftAnkleHalfW = clamp(leftCalfHalfW * 0.68, 14, vbW * 0.08);
+    const rightAnkleHalfW = clamp(rightCalfHalfW * 0.68, 14, vbW * 0.08);
+
+    const rightLegOuter: [number, number][] = [
+      [cNeck + wNeck, yNeck],
+      [cChest + wShoulder, yShoulder],
+      [cChest + wChest, yChest],
+      [cWaist + wWaist, yWaist],
+      [cAbdomen + wAbdomen, yAbdomen],
+      [cHip + wHip, yHip],
+      [rightLegCx + rightThighHalfW, yThigh],
+      [rightLegCx + rightCalfHalfW, yCalf],
+      [rightLegCx + rightAnkleHalfW, yAnkle],
     ];
-    const leftPts: [number, number][] = [
-      [cx - wAnkle, yAnkle],
-      [cx - wCalf, yCalf],
-      [cx - wThigh, yThigh],
-      [cx - wHip, yHip],
-      [cx - wAbdomen, yAbdomen],
-      [cx - wWaist, yWaist],
-      [cx - wChest, yChest],
-      [cx - wShoulder, yShoulder],
-      [cx - wNeck, yNeck],
+
+    const rightLegInnerUp: [number, number][] = [
+      [rightLegCx - rightAnkleHalfW, yAnkle],
+      [rightLegCx - rightCalfHalfW, yCalf],
+      [Math.max(crotchCx + 8, rightLegCx - rightThighHalfW), yThigh],
+      [crotchCx, yCrotch],
     ];
 
-    const buildSmoothChain = (pts: [number, number][]) => {
-      let seg = "";
-      for (let i = 0; i < pts.length - 1; i++) {
-        const [x0, y0] = pts[i];
-        const [x1, y1] = pts[i + 1];
-        const midY = (y0 + y1) / 2;
-        seg += ` C ${x0.toFixed(1)} ${midY.toFixed(1)}, ${x1.toFixed(1)} ${midY.toFixed(
-          1
-        )}, ${x1.toFixed(1)} ${y1.toFixed(1)}`;
-      }
-      return seg;
+    const leftLegInnerDown: [number, number][] = [
+      [crotchCx, yCrotch],
+      [Math.min(crotchCx - 8, leftLegCx + leftThighHalfW), yThigh],
+      [leftLegCx + leftCalfHalfW, yCalf],
+      [leftLegCx + leftAnkleHalfW, yAnkle],
+    ];
+
+    const leftLegOuterUp: [number, number][] = [
+      [leftLegCx - leftAnkleHalfW, yAnkle],
+      [leftLegCx - leftCalfHalfW, yCalf],
+      [leftLegCx - leftThighHalfW, yThigh],
+      [cHip - wHip, yHip],
+      [cAbdomen - wAbdomen, yAbdomen],
+      [cWaist - wWaist, yWaist],
+      [cChest - wChest, yChest],
+      [cChest - wShoulder, yShoulder],
+      [cNeck - wNeck, yNeck],
+    ];
+
+    shoulderBar = {
+      x1: cChest - wShoulder,
+      x2: cChest + wShoulder,
+      y: yShoulder,
     };
+    hipBar = { x1: cHip - wHip, x2: cHip + wHip, y: yHip };
 
     silhouettePath =
-      `M ${(cx - wNeck).toFixed(1)} ${yNeck.toFixed(1)} ` +
-      `Q ${cx.toFixed(1)} ${(yNeck - 16).toFixed(1)} ${(cx + wNeck).toFixed(
+      `M ${(cNeck - wNeck).toFixed(1)} ${yNeck.toFixed(1)} ` +
+      `Q ${cNeck.toFixed(1)} ${(yNeck - 16).toFixed(1)} ${(cNeck + wNeck).toFixed(
         1
       )} ${yNeck.toFixed(1)}` +
-      buildSmoothChain(rightPts) +
-      ` Q ${cx.toFixed(1)} ${(yAnkle + 14).toFixed(1)} ${(cx - wAnkle).toFixed(
-        1
-      )} ${yAnkle.toFixed(1)}` +
-      buildSmoothChain(leftPts) +
+      buildSmoothChain(rightLegOuter) +
+      ` Q ${rightLegCx.toFixed(1)} ${(yAnkle + 12).toFixed(1)} ${(
+        rightLegCx - rightAnkleHalfW
+      ).toFixed(1)} ${yAnkle.toFixed(1)}` +
+      buildSmoothChain(rightLegInnerUp) +
+      buildSmoothChain(leftLegInnerDown) +
+      ` Q ${leftLegCx.toFixed(1)} ${(yAnkle + 12).toFixed(1)} ${(
+        leftLegCx - leftAnkleHalfW
+      ).toFixed(1)} ${yAnkle.toFixed(1)}` +
+      buildSmoothChain(leftLegOuterUp) +
       " Z";
 
     if (target.mode === "lose") {
-      // Inward arrows on waist & abdomen showing where to reduce
       directionCues.push(
-        { x: cx - wWaist - 16, y: yWaist, dir: "in-right" },
-        { x: cx + wWaist + 16, y: yWaist, dir: "in-left" },
-        { x: cx - wAbdomen - 16, y: yAbdomen, dir: "in-right" },
-        { x: cx + wAbdomen + 16, y: yAbdomen, dir: "in-left" }
+        { x: cWaist - wWaist - 16, y: yWaist, dir: "in-right" },
+        { x: cWaist + wWaist + 16, y: yWaist, dir: "in-left" },
+        { x: cAbdomen - wAbdomen - 16, y: yAbdomen, dir: "in-right" },
+        { x: cAbdomen + wAbdomen + 16, y: yAbdomen, dir: "in-left" }
       );
     } else if (target.mode === "gain") {
-      // Outward arrows on chest/shoulders & thighs showing where to build volume
       directionCues.push(
-        { x: cx - wChest - 10, y: yChest, dir: "out-left" },
-        { x: cx + wChest + 10, y: yChest, dir: "out-right" },
-        { x: cx - wThigh - 10, y: yThigh, dir: "out-left" },
-        { x: cx + wThigh + 10, y: yThigh, dir: "out-right" }
+        { x: cChest - wChest - 10, y: yChest, dir: "out-left" },
+        { x: cChest + wChest + 10, y: yChest, dir: "out-right" },
+        { x: leftLegCx - leftThighHalfW - 10, y: yThigh, dir: "out-left" },
+        { x: rightLegCx + rightThighHalfW + 10, y: yThigh, dir: "out-right" }
       );
     } else {
       directionCues.push(
-        { x: cx - wWaist - 14, y: yWaist, dir: "in-right" },
-        { x: cx + wWaist + 14, y: yWaist, dir: "in-left" }
+        { x: cWaist - wWaist - 14, y: yWaist, dir: "in-right" },
+        { x: cWaist + wWaist + 14, y: yWaist, dir: "in-left" }
       );
     }
   } else {
-    // Ideal Erect Side Profile Silhouette (aligned ear -> shoulder -> hip -> ankle)
-    const frontChest = clamp(chest.halfW * s.chest, 42, vbW * 0.22);
-    const backChest = clamp(chest.halfW * 0.84 * s.chest, 34, vbW * 0.19);
-    const frontWaist = clamp(waist.halfW * s.waist * 0.88, 30, vbW * 0.19);
-    const backWaist = clamp(waist.halfW * 0.72, 26, vbW * 0.16);
-    const frontAbdomen = clamp(abdomen.halfW * s.abdomen * 0.86, 30, vbW * 0.19);
-    const backHip = clamp(hip.halfW * s.hip * 0.96, 38, vbW * 0.22);
-    const frontHip = clamp(hip.halfW * 0.78 * s.waist, 30, vbW * 0.18);
-    const frontThigh = clamp(thighHalfW * s.thigh * 0.92, 32, vbW * 0.19);
-    const backThigh = clamp(thighHalfW * s.thigh * 0.84, 28, vbW * 0.17);
-    const wCalf = clamp(calfHalfW * s.calf, 24, vbW * 0.14);
+    // Direction-aware Erect Side Profile Silhouette!
+    // Locks the BACK edge directly onto the user's real back/glute spine line and scales the FRONT edge toward the goal!
+    const facing = inferSideFacing(byKey, config.sideFacing);
+    const dir = facing === "left" ? -1 : 1; // -1 = belly/chest on LEFT; +1 = belly/chest on RIGHT
 
-    shoulderBar = { x1: cx - backChest, x2: cx + frontChest, y: yShoulder };
-    hipBar = { x1: cx - backHip, x2: cx + frontHip, y: yHip };
-
-    const frontPts: [number, number][] = [
-      [cx + 26, yNeck],
-      [cx + frontChest, yChest],
-      [cx + frontWaist, yWaist],
-      [cx + frontAbdomen, yAbdomen],
-      [cx + frontHip, yHip],
-      [cx + frontThigh, yThigh],
-      [cx + wCalf * 0.78, yCalf],
-      [cx + wCalf * 0.52, yAnkle],
-    ];
-    const backPts: [number, number][] = [
-      [cx - wCalf * 0.55, yAnkle],
-      [cx - wCalf * 0.95, yCalf],
-      [cx - backThigh, yThigh],
-      [cx - backHip, yHip],
-      [cx - backWaist, yAbdomen],
-      [cx - backWaist * 0.92, yWaist],
-      [cx - backChest, yChest],
-      [cx - 28, yNeck],
-    ];
-
-    const buildSmoothChain = (pts: [number, number][]) => {
-      let seg = "";
-      for (let i = 0; i < pts.length - 1; i++) {
-        const [x0, y0] = pts[i];
-        const [x1, y1] = pts[i + 1];
-        const midY = (y0 + y1) / 2;
-        seg += ` C ${x0.toFixed(1)} ${midY.toFixed(1)}, ${x1.toFixed(1)} ${midY.toFixed(
-          1
-        )}, ${x1.toFixed(1)} ${y1.toFixed(1)}`;
+    const getFrontBackEdges = (
+      band: { lx: number; rx: number; cx: number; halfW: number },
+      frontScale: number,
+      backScale: number
+    ) => {
+      // Back edge stays close to the person's real back edge; front edge pulls inward (lose) or outward (gain)
+      if (dir === -1) {
+        // Facing LEFT: lx = front edge, rx = back edge
+        const backX = band.rx - (1 - backScale) * band.halfW * 0.45;
+        const span = Math.max(36, (band.rx - band.lx) * frontScale);
+        const frontX = backX - span;
+        return { frontX, backX };
+      } else {
+        // Facing RIGHT: lx = back edge, rx = front edge
+        const backX = band.lx + (1 - backScale) * band.halfW * 0.45;
+        const span = Math.max(36, (band.rx - band.lx) * frontScale);
+        const frontX = backX + span;
+        return { frontX, backX };
       }
-      return seg;
     };
 
+    const eNeck = getFrontBackEdges(neck, s.neck, 1);
+    const eChest = getFrontBackEdges(chest, s.chest, 0.98);
+    const eWaist = getFrontBackEdges(waist, s.waist, 0.96);
+    const eAbdomen = getFrontBackEdges(abdomen, s.abdomen, 0.96);
+    const eHip = getFrontBackEdges(hip, s.hip, 0.98);
+    const eThigh = getFrontBackEdges(sideThighBand, s.thigh, 0.98);
+    const eCalf = getFrontBackEdges(calfBand, s.calf, 0.98);
+
+    const ankleMid = (eCalf.frontX + eCalf.backX) / 2;
+    const ankleHalf = clamp(Math.abs(eCalf.frontX - eCalf.backX) * 0.34, 16, 48);
+    const ankleFrontX = ankleMid + dir * ankleHalf;
+    const ankleBackX = ankleMid - dir * ankleHalf;
+
+    shoulderBar = {
+      x1: Math.min(eChest.frontX, eChest.backX),
+      x2: Math.max(eChest.frontX, eChest.backX),
+      y: yShoulder,
+    };
+    hipBar = {
+      x1: Math.min(eHip.frontX, eHip.backX),
+      x2: Math.max(eHip.frontX, eHip.backX),
+      y: yHip,
+    };
+
+    const frontPts: [number, number][] = [
+      [eNeck.frontX, yNeck],
+      [eChest.frontX, yChest],
+      [eWaist.frontX, yWaist],
+      [eAbdomen.frontX, yAbdomen],
+      [eHip.frontX, yHip],
+      [eThigh.frontX, yThigh],
+      [eCalf.frontX, yCalf],
+      [ankleFrontX, yAnkle],
+    ];
+    const backPts: [number, number][] = [
+      [ankleBackX, yAnkle],
+      [eCalf.backX, yCalf],
+      [eThigh.backX, yThigh],
+      [eHip.backX, yHip],
+      [eAbdomen.backX, yAbdomen],
+      [eWaist.backX, yWaist],
+      [eChest.backX, yChest],
+      [eNeck.backX, yNeck],
+    ];
+
     silhouettePath =
-      `M ${(cx - 28).toFixed(1)} ${yNeck.toFixed(1)} ` +
-      `Q ${cx.toFixed(1)} ${(yNeck - 16).toFixed(1)} ${(cx + 26).toFixed(
+      `M ${eNeck.backX.toFixed(1)} ${yNeck.toFixed(1)} ` +
+      `Q ${((eNeck.backX + eNeck.frontX) / 2).toFixed(1)} ${(yNeck - 16).toFixed(
         1
-      )} ${yNeck.toFixed(1)}` +
+      )} ${eNeck.frontX.toFixed(1)} ${yNeck.toFixed(1)}` +
       buildSmoothChain(frontPts) +
-      ` L ${(cx - wCalf * 0.55).toFixed(1)} ${yAnkle.toFixed(1)}` +
+      ` L ${ankleBackX.toFixed(1)} ${yAnkle.toFixed(1)}` +
       buildSmoothChain(backPts) +
       " Z";
 
     if (target.mode === "lose" || target.mode === "recomp") {
+      // Chevron pointing inward from belly projection toward ideal green front abdomen edge
       directionCues.push({
-        x: cx + frontAbdomen + 18,
+        x: eAbdomen.frontX + dir * 20,
         y: yAbdomen,
-        dir: "in-left",
+        dir: dir === -1 ? "in-right" : "in-left",
       });
     } else {
       directionCues.push(
-        { x: cx + frontChest + 12, y: yChest, dir: "out-right" },
-        { x: cx - backHip - 12, y: yHip, dir: "out-left" }
+        {
+          x: eChest.frontX + dir * 14,
+          y: yChest,
+          dir: dir === -1 ? "out-left" : "out-right",
+        },
+        {
+          x: eHip.backX - dir * 14,
+          y: yHip,
+          dir: dir === -1 ? "out-right" : "out-left",
+        }
       );
     }
   }
@@ -706,7 +1066,7 @@ function computeTraceLayout(
   const sorted = [...traces].sort((a, b) => a.y - b.y);
   const badgeH = compact ? 38 : 34;
   const minGapY = compact ? 44 : 40;
-  const edgePad = compact ? 18 : 22;
+  const edgePad = compact ? 16 : 22;
   const topSafeY = compact ? 74 : 68;
 
   let lastLeftY = topSafeY - minGapY;
@@ -790,11 +1150,14 @@ interface AnnotatedProgressPhotoProps {
   src: string;
   alt: string;
   traces?: CircumferenceTraceLine[];
+  usingFallbackTraces?: boolean;
   showTraces: boolean;
   idealConfig?: IdealBodyOverlayConfig;
   highlightedKey?: CircumferenceKey | null;
   onSelectTrace?: (key: CircumferenceKey) => void;
   onImageClick?: () => void;
+  adjustMode?: boolean;
+  onAdjustTraces?: (nextTraces: CircumferenceTraceLine[]) => void;
   compact?: boolean;
   className?: string;
 }
@@ -803,16 +1166,20 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
   src,
   alt,
   traces = [],
+  usingFallbackTraces = false,
   showTraces,
   idealConfig,
   highlightedKey = null,
   onSelectTrace,
   onImageClick,
+  adjustMode = false,
+  onAdjustTraces,
   compact = false,
   className = "",
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
   const gradientId = useMemo(
     () => `ideal_green_grad_${Math.random().toString(36).slice(2, 8)}`,
     []
@@ -826,6 +1193,20 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
     w: 750,
     h: 1000,
   });
+  const [autoDetectedBounds, setAutoDetectedBounds] = useState<{
+    centerX: number;
+    halfWidth: number;
+  } | null>(null);
+
+  // Drag state for 100% precision on-photo alignment
+  const dragStateRef = useRef<{
+    type: "all" | "endpoint";
+    traceKey?: CircumferenceKey;
+    end?: "x1" | "x2";
+    startClientX: number;
+    startClientY: number;
+    initialTraces: CircumferenceTraceLine[];
+  } | null>(null);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -847,16 +1228,40 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
     return () => observer.disconnect();
   }, []);
 
-  // Ensure cached photos immediately synchronize naturalWidth/Height so SVG overlays never drift
+  const syncFromImageElement = (img: HTMLImageElement | null) => {
+    if (!img || img.naturalWidth <= 0 || img.naturalHeight <= 0) return;
+    setNaturalSize({
+      w: img.naturalWidth,
+      h: img.naturalHeight,
+    });
+    if (usingFallbackTraces) {
+      const bounds = estimateBodyHorizontalBoundsFromImage(img);
+      setAutoDetectedBounds(bounds);
+    } else {
+      setAutoDetectedBounds(null);
+    }
+  };
+
   useEffect(() => {
     const img = imgRef.current;
     if (img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
-      setNaturalSize({
-        w: img.naturalWidth,
-        h: img.naturalHeight,
-      });
+      syncFromImageElement(img);
     }
-  }, [src]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [src, usingFallbackTraces]);
+
+  // If using fallback traces (older photos without AI overlays), auto-shift onto detected person bounds!
+  const effectiveTraces = useMemo(() => {
+    if (!traces.length) return [];
+    if (!usingFallbackTraces || !autoDetectedBounds) return traces;
+    const minX = Math.min(...traces.map((t) => t.x1));
+    const maxX = Math.max(...traces.map((t) => t.x2));
+    const currentCenter = (minX + maxX) / 2;
+    const currentHalfW = Math.max(60, (maxX - minX) / 2);
+    const dx = autoDetectedBounds.centerX - currentCenter;
+    const scaleX = clamp(autoDetectedBounds.halfWidth / currentHalfW, 0.78, 1.32);
+    return transformTraceLines(traces, { dx, scaleX });
+  }, [traces, usingFallbackTraces, autoDetectedBounds]);
 
   const fittedBox = useMemo(() => {
     if (
@@ -887,17 +1292,95 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
   }, [naturalSize]);
 
   const layout = useMemo(
-    () => (showTraces ? computeTraceLayout(traces, vbW, vbH, compact) : []),
-    [showTraces, traces, vbW, vbH, compact]
+    () => (showTraces ? computeTraceLayout(effectiveTraces, vbW, vbH, compact) : []),
+    [showTraces, effectiveTraces, vbW, vbH, compact]
   );
 
   const idealGeo = useMemo(() => {
     if (!idealConfig?.showIdealShadow) return null;
-    return buildIdealGeometry(traces, idealConfig, vbW, vbH);
-  }, [traces, idealConfig, vbW, vbH]);
+    return buildIdealGeometry(effectiveTraces, idealConfig, vbW, vbH);
+  }, [effectiveTraces, idealConfig, vbW, vbH]);
 
   const hasVisibleTraces = showTraces && layout.length > 0;
   const hasAnyOverlay = hasVisibleTraces || Boolean(idealGeo);
+
+  // Pointer drag handlers for 100% live precision alignment right on top of the image
+  const handlePointerDownAll = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!adjustMode || !onAdjustTraces || effectiveTraces.length === 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragStateRef.current = {
+      type: "all",
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      initialTraces: effectiveTraces.map((t) => ({ ...t })),
+    };
+  };
+
+  const handlePointerDownEndpoint = (
+    e: React.PointerEvent<SVGCircleElement>,
+    traceKey: CircumferenceKey,
+    end: "x1" | "x2"
+  ) => {
+    if (!adjustMode || !onAdjustTraces || effectiveTraces.length === 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    svgRef.current?.setPointerCapture(e.pointerId);
+    dragStateRef.current = {
+      type: "endpoint",
+      traceKey,
+      end,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      initialTraces: effectiveTraces.map((t) => ({ ...t })),
+    };
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    const drag = dragStateRef.current;
+    if (!drag || !onAdjustTraces || !svgRef.current) return;
+    const rect = svgRef.current.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    const deltaXNorm = ((e.clientX - drag.startClientX) / rect.width) * 1000;
+    const deltaYNorm = ((e.clientY - drag.startClientY) / rect.height) * 1000;
+
+    if (drag.type === "all") {
+      onAdjustTraces(
+        transformTraceLines(drag.initialTraces, {
+          dx: deltaXNorm,
+          dy: deltaYNorm,
+        })
+      );
+      return;
+    }
+
+    if (drag.type === "endpoint" && drag.traceKey && drag.end) {
+      const next = drag.initialTraces.map((t) => {
+        if (t.key !== drag.traceKey) return t;
+        const ny = clamp(Math.round(t.y + deltaYNorm), 40, 960);
+        if (drag.end === "x1") {
+          const nx1 = clamp(Math.round(t.x1 + deltaXNorm), 20, t.x2 - 28);
+          return { ...t, x1: nx1, y: ny };
+        }
+        const nx2 = clamp(Math.round(t.x2 + deltaXNorm), t.x1 + 28, 980);
+        return { ...t, x2: nx2, y: ny };
+      });
+      onAdjustTraces(next);
+    }
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (dragStateRef.current) {
+      dragStateRef.current = null;
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        // Ignore if capture was already released
+      }
+    }
+  };
 
   return (
     <div
@@ -919,67 +1402,66 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
           src={src}
           alt={alt}
           referrerPolicy="no-referrer"
-          onLoad={(e) => {
-            const img = e.currentTarget;
-            if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-              setNaturalSize({
-                w: img.naturalWidth,
-                h: img.naturalHeight,
-              });
-            }
-          }}
-          onClick={onImageClick}
-          className={`block w-full h-full object-contain ${
-            onImageClick ? "cursor-pointer" : ""
-          }`}
+          onLoad={(e) => syncFromImageElement(e.currentTarget)}
+          onClick={adjustMode ? undefined : onImageClick}
+          className={`block w-full h-full ${
+            fittedBox ? "object-fill" : "object-contain"
+          } ${!adjustMode && onImageClick ? "cursor-pointer" : ""}`}
         />
 
         {hasAnyOverlay && (
           <svg
+            ref={svgRef}
             viewBox={`0 0 ${vbW} ${vbH}`}
-            preserveAspectRatio="xMidYMid meet"
+            preserveAspectRatio="none"
             aria-label="Sombra de peso e postura ideal em verde e traços de circunferência sobre a foto"
-            className="absolute inset-0 z-10 w-full h-full pointer-events-none"
+            onPointerDown={adjustMode ? handlePointerDownAll : undefined}
+            onPointerMove={adjustMode ? handlePointerMove : undefined}
+            onPointerUp={adjustMode ? handlePointerUp : undefined}
+            onPointerCancel={adjustMode ? handlePointerUp : undefined}
+            className={`absolute inset-0 z-10 w-full h-full ${
+              adjustMode
+                ? "pointer-events-auto cursor-grab active:cursor-grabbing touch-none"
+                : "pointer-events-none"
+            }`}
           >
             <defs>
               <linearGradient id={gradientId} x1="0%" y1="0%" x2="0%" y2="100%">
                 <stop offset="0%" stopColor="#22C55E" stopOpacity="0.26" />
                 <stop offset="50%" stopColor="#10B981" stopOpacity="0.18" />
-                <stop offset="100%" stopColor="#10B981" stopOpacity="0.10" />
+                <stop offset="100%" stopColor="#10B981" stopOpacity="0.11" />
               </linearGradient>
             </defs>
 
-            {/* LAYER 1: Green Ideal Weight & Posture Silhouette Shadow */}
+            {/* LAYER 1: Anatomical Green Ideal Weight & Posture Silhouette Shadow */}
             {idealGeo && (
               <g aria-label="Sombra verde de peso e postura ideal">
-                {/* Soft dark contrast halo under green ideal contour */}
                 <path
                   d={idealGeo.silhouettePath}
                   fill={`url(#${gradientId})`}
-                  stroke="rgba(5, 46, 22, 0.72)"
-                  strokeWidth={compact ? 11 : 8.5}
+                  stroke="rgba(5, 46, 22, 0.75)"
+                  strokeWidth={compact ? 10 : 8}
                   strokeLinejoin="round"
                 />
 
-                {/* Crisp emerald green dashed ideal contour */}
                 <path
                   d={idealGeo.silhouettePath}
                   fill="none"
                   stroke="#22C55E"
-                  strokeWidth={compact ? 5.2 : 4}
+                  strokeWidth={compact ? 5 : 3.8}
                   strokeDasharray="16 10"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 />
 
-                {/* Ideal Posture Plumb Line (Vertical Spine / Symmetry Axis) */}
+                {/* Ideal Posture Plumb Line */}
                 <line
                   x1={idealGeo.postureLine.x}
                   y1={idealGeo.postureLine.y1}
                   x2={idealGeo.postureLine.x}
                   y2={idealGeo.postureLine.y2}
                   stroke="rgba(5, 46, 22, 0.65)"
-                  strokeWidth={compact ? 6.5 : 5}
+                  strokeWidth={compact ? 6 : 4.5}
                 />
                 <line
                   x1={idealGeo.postureLine.x}
@@ -987,18 +1469,18 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
                   x2={idealGeo.postureLine.x}
                   y2={idealGeo.postureLine.y2}
                   stroke="#34D399"
-                  strokeWidth={compact ? 3.2 : 2.5}
+                  strokeWidth={compact ? 3 : 2.4}
                   strokeDasharray="10 8"
                 />
 
-                {/* Ideal Level Shoulders & Pelvis Alignment Guides */}
+                {/* Level Shoulders & Pelvis Alignment Guides */}
                 <line
                   x1={idealGeo.shoulderBar.x1}
                   y1={idealGeo.shoulderBar.y}
                   x2={idealGeo.shoulderBar.x2}
                   y2={idealGeo.shoulderBar.y}
                   stroke="#34D399"
-                  strokeWidth={compact ? 3 : 2.2}
+                  strokeWidth={compact ? 2.8 : 2.2}
                   strokeDasharray="6 6"
                   opacity={0.85}
                 />
@@ -1008,56 +1490,61 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
                   x2={idealGeo.hipBar.x2}
                   y2={idealGeo.hipBar.y}
                   stroke="#34D399"
-                  strokeWidth={compact ? 2.6 : 2}
+                  strokeWidth={compact ? 2.5 : 2}
                   strokeDasharray="6 6"
                   opacity={0.78}
                 />
 
-                {/* Glowing green posture alignment nodes */}
+                {/* Posture Alignment Nodes */}
                 {idealGeo.postureNodes.map((node, idx) => (
                   <g key={`${node.label}_${idx}`}>
                     <circle
                       cx={node.x}
                       cy={node.y}
-                      r={compact ? 10 : 8}
+                      r={compact ? 9.5 : 7.5}
                       fill="rgba(5, 46, 22, 0.85)"
                     />
                     <circle
                       cx={node.x}
                       cy={node.y}
-                      r={compact ? 6 : 4.8}
+                      r={compact ? 5.5 : 4.5}
                       fill="#4ADE80"
                     />
                   </g>
                 ))}
 
-                {/* Visual Direction Chevrons (inward = lose/reduce, outward = gain volume) */}
+                {/* Direction Chevrons */}
                 {idealGeo.directionCues.map((cue, idx) => (
                   <g key={`cue_${idx}`}>
                     <path
-                      d={renderChevronPath(cue.x, cue.y, cue.dir, compact ? 16 : 13)}
+                      d={renderChevronPath(cue.x, cue.y, cue.dir, compact ? 15 : 13)}
                       fill="none"
                       stroke="rgba(5, 46, 22, 0.85)"
-                      strokeWidth={compact ? 8 : 6.5}
+                      strokeWidth={compact ? 7.5 : 6.2}
                       strokeLinecap="round"
                       strokeLinejoin="round"
                     />
                     <path
-                      d={renderChevronPath(cue.x, cue.y, cue.dir, compact ? 16 : 13)}
+                      d={renderChevronPath(cue.x, cue.y, cue.dir, compact ? 15 : 13)}
                       fill="none"
                       stroke="#4ADE80"
-                      strokeWidth={compact ? 4.2 : 3.4}
+                      strokeWidth={compact ? 4 : 3.2}
                       strokeLinecap="round"
                       strokeLinejoin="round"
                     />
                   </g>
                 ))}
 
-                {/* Top-left compact green HUD pill showing target weight/posture */}
+                {/* Top-left compact green HUD stamp */}
                 {(() => {
-                  const fs = compact ? 23 : 20;
-                  const txt = idealGeo.badgeText;
-                  const boxW = Math.min(vbW - 36, Math.max(190, txt.length * fs * 0.58 + 38));
+                  const fs = compact ? 22 : 19;
+                  const txt = adjustMode
+                    ? "Arraste para alinhar 100%"
+                    : idealGeo.badgeText;
+                  const boxW = Math.min(
+                    vbW - 36,
+                    Math.max(190, txt.length * fs * 0.58 + 38)
+                  );
                   const boxH = compact ? 38 : 34;
                   const bx = 18;
                   const by = 16;
@@ -1069,21 +1556,25 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
                         width={boxW}
                         height={boxH}
                         rx={10}
-                        fill="rgba(5, 46, 22, 0.86)"
-                        stroke="#22C55E"
+                        fill={
+                          adjustMode
+                            ? "rgba(255, 107, 0, 0.92)"
+                            : "rgba(5, 46, 22, 0.86)"
+                        }
+                        stroke={adjustMode ? "#FFFFFF" : "#22C55E"}
                         strokeWidth={2.2}
                       />
                       <circle
                         cx={bx + 18}
                         cy={by + boxH / 2}
-                        r={5.5}
-                        fill="#4ADE80"
+                        r={5}
+                        fill={adjustMode ? "#FFFFFF" : "#4ADE80"}
                       />
                       <text
                         x={bx + 32}
                         y={by + boxH / 2 + fs * 0.34}
                         textAnchor="start"
-                        fill="#DCFCE7"
+                        fill="#FFFFFF"
                         fontSize={fs}
                         fontWeight={700}
                         fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
@@ -1096,12 +1587,14 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
               </g>
             )}
 
-            {/* LAYER 2: Permanent Circumference Measurement Traces ON TOP of the Photo */}
+            {/* LAYER 2: Permanent Circumference Measurement Traces ON TOP of Photo */}
             {hasVisibleTraces &&
               layout.map((item) => {
                 const isHighlighted = highlightedKey === item.trace.key;
                 const isDimmed =
-                  highlightedKey !== null && highlightedKey !== item.trace.key;
+                  !adjustMode &&
+                  highlightedKey !== null &&
+                  highlightedKey !== item.trace.key;
 
                 const backPath = `M ${item.sx1} ${item.sy} Q ${item.midX} ${
                   item.sy - item.arcDepth * 0.65
@@ -1117,7 +1610,11 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
                   : compact
                   ? 5.5
                   : 4.5;
-                const pinR = isHighlighted
+                const pinR = adjustMode
+                  ? compact
+                    ? 14
+                    : 11
+                  : isHighlighted
                   ? compact
                     ? 11
                     : 9
@@ -1129,13 +1626,13 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
                   !compact || isHighlighted
                     ? `${item.trace.label} ${item.trace.cm.toFixed(1)}cm`
                     : `${item.trace.cm.toFixed(0)}cm`;
-                const fontSize = compact ? (isHighlighted ? 28 : 25) : 23;
+                const fontSize = compact ? (isHighlighted ? 27 : 24) : 22;
                 const charW = fontSize * 0.58;
                 const pillW = Math.max(
-                  compact ? 84 : 112,
+                  compact ? 82 : 112,
                   tagText.length * charW + 24
                 );
-                const pillH = compact ? 36 : 32;
+                const pillH = compact ? 35 : 32;
                 const pillX =
                   item.labelSide === "left"
                     ? item.labelX
@@ -1152,7 +1649,6 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
                       transition: "opacity 180ms ease",
                     }}
                   >
-                    {/* Back dashed circumference arc */}
                     <path
                       d={backPath}
                       fill="none"
@@ -1163,7 +1659,6 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
                       opacity={0.45}
                     />
 
-                    {/* Dark contrast halo */}
                     <path
                       d={frontPath}
                       fill="none"
@@ -1172,7 +1667,6 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
                       strokeLinecap="round"
                     />
 
-                    {/* Front solid circumference arc */}
                     <path
                       d={frontPath}
                       fill="none"
@@ -1181,8 +1675,7 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
                       strokeLinecap="round"
                     />
 
-                    {/* Interactive hit target */}
-                    {onSelectTrace && (
+                    {!adjustMode && onSelectTrace && (
                       <path
                         d={frontPath}
                         fill="none"
@@ -1196,30 +1689,50 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
                       />
                     )}
 
-                    {/* Endpoint anchor pins */}
+                    {/* Left endpoint anchor / draggable handle in adjustMode */}
                     <circle
                       cx={item.sx1}
                       cy={item.sy}
-                      r={pinR + 2.5}
-                      fill="#0B0B0D"
+                      r={pinR + 3}
+                      fill={adjustMode ? "#FFFFFF" : "#0B0B0D"}
                     />
                     <circle
                       cx={item.sx1}
                       cy={item.sy}
                       r={pinR}
                       fill={item.color}
+                      className={
+                        adjustMode ? "pointer-events-auto cursor-ew-resize" : ""
+                      }
+                      onPointerDown={
+                        adjustMode
+                          ? (e) =>
+                              handlePointerDownEndpoint(e, item.trace.key, "x1")
+                          : undefined
+                      }
                     />
+
+                    {/* Right endpoint anchor / draggable handle in adjustMode */}
                     <circle
                       cx={item.sx2}
                       cy={item.sy}
-                      r={pinR + 2.5}
-                      fill="#0B0B0D"
+                      r={pinR + 3}
+                      fill={adjustMode ? "#FFFFFF" : "#0B0B0D"}
                     />
                     <circle
                       cx={item.sx2}
                       cy={item.sy}
                       r={pinR}
                       fill={item.color}
+                      className={
+                        adjustMode ? "pointer-events-auto cursor-ew-resize" : ""
+                      }
+                      onPointerDown={
+                        adjustMode
+                          ? (e) =>
+                              handlePointerDownEndpoint(e, item.trace.key, "x2")
+                          : undefined
+                      }
                     />
 
                     {/* Leader connector */}
@@ -1244,10 +1757,12 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
                     {/* Measurement tag box */}
                     <g
                       className={
-                        onSelectTrace ? "pointer-events-auto cursor-pointer" : ""
+                        !adjustMode && onSelectTrace
+                          ? "pointer-events-auto cursor-pointer"
+                          : ""
                       }
                       onClick={
-                        onSelectTrace
+                        !adjustMode && onSelectTrace
                           ? (e) => {
                               e.stopPropagation();
                               onSelectTrace(item.trace.key);
@@ -1322,7 +1837,6 @@ export async function downloadAnnotatedPhotoPng(params: {
     throw new Error("Navegador sem suporte para exportação PNG.");
   }
 
-  // Background + photo
   ctx.fillStyle = "#0B0B0D";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.drawImage(img, 0, 0, w, h);
@@ -1332,7 +1846,7 @@ export async function downloadAnnotatedPhotoPng(params: {
   const scaleX = w / vbW;
   const scaleY = h / vbH;
 
-  // Layer 1: Draw Green Ideal Weight & Posture Silhouette Shadow if enabled
+  // Layer 1: Draw Green Ideal Weight & Posture Silhouette Shadow
   if (params.idealConfig?.showIdealShadow) {
     const geo = buildIdealGeometry(params.traces || [], params.idealConfig, vbW, vbH);
     ctx.save();
@@ -1342,7 +1856,7 @@ export async function downloadAnnotatedPhotoPng(params: {
     const grad = ctx.createLinearGradient(0, geo.postureLine.y1, 0, geo.postureLine.y2);
     grad.addColorStop(0, "rgba(34, 197, 94, 0.25)");
     grad.addColorStop(0.5, "rgba(16, 185, 129, 0.18)");
-    grad.addColorStop(1, "rgba(16, 185, 129, 0.10)");
+    grad.addColorStop(1, "rgba(16, 185, 129, 0.11)");
     ctx.fillStyle = grad;
     ctx.fill(path2d);
 
@@ -1357,7 +1871,6 @@ export async function downloadAnnotatedPhotoPng(params: {
     ctx.lineCap = "round";
     ctx.stroke(path2d);
 
-    // Posture plumb line
     ctx.beginPath();
     ctx.moveTo(geo.postureLine.x, geo.postureLine.y1);
     ctx.lineTo(geo.postureLine.x, geo.postureLine.y2);
@@ -1366,7 +1879,6 @@ export async function downloadAnnotatedPhotoPng(params: {
     ctx.setLineDash([10, 8]);
     ctx.stroke();
 
-    // Shoulder & hip level bars
     for (const bar of [geo.shoulderBar, geo.hipBar]) {
       ctx.beginPath();
       ctx.moveTo(bar.x1, bar.y);
@@ -1377,7 +1889,6 @@ export async function downloadAnnotatedPhotoPng(params: {
       ctx.stroke();
     }
 
-    // Posture nodes
     ctx.setLineDash([]);
     for (const node of geo.postureNodes) {
       ctx.beginPath();
@@ -1390,7 +1901,6 @@ export async function downloadAnnotatedPhotoPng(params: {
       ctx.fill();
     }
 
-    // Direction cues
     for (const cue of geo.directionCues) {
       const p = new Path2D(renderChevronPath(cue.x, cue.y, cue.dir, 13));
       ctx.strokeStyle = "rgba(5, 46, 22, 0.85)";
@@ -1398,137 +1908,128 @@ export async function downloadAnnotatedPhotoPng(params: {
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
       ctx.stroke(p);
+
       ctx.strokeStyle = "#4ADE80";
       ctx.lineWidth = 3.4;
       ctx.stroke(p);
     }
 
-    // Top-left green badge
     const fs = 20;
-    const txt = geo.badgeText;
-    const boxW = Math.min(vbW - 36, Math.max(190, txt.length * fs * 0.58 + 38));
+    ctx.font = `700 ${fs}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+    const boxW = Math.min(vbW - 36, Math.max(190, ctx.measureText(geo.badgeText).width + 46));
     const boxH = 34;
-    ctx.beginPath();
-    ctx.roundRect(18, 16, boxW, boxH, 10);
     ctx.fillStyle = "rgba(5, 46, 22, 0.88)";
-    ctx.fill();
     ctx.strokeStyle = "#22C55E";
     ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.roundRect(18, 16, boxW, boxH, 10);
+    ctx.fill();
     ctx.stroke();
 
     ctx.beginPath();
-    ctx.arc(36, 16 + boxH / 2, 5.5, 0, Math.PI * 2);
+    ctx.arc(36, 16 + boxH / 2, 5, 0, Math.PI * 2);
     ctx.fillStyle = "#4ADE80";
     ctx.fill();
 
     ctx.fillStyle = "#DCFCE7";
-    ctx.font = `700 ${fs}px ui-monospace, SFMono-Regular, Menlo, monospace`;
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
-    ctx.fillText(txt, 50, 16 + boxH / 2 + 1);
+    ctx.fillText(geo.badgeText, 50, 16 + boxH / 2 + 1);
 
     ctx.restore();
   }
 
-  // Layer 2: Draw circumference traces scaled to native image pixels
+  // Layer 2: Draw Circumference Measurement Traces
   const layout = computeTraceLayout(params.traces || [], vbW, vbH, false);
-
   for (const item of layout) {
-    const x1 = item.sx1 * scaleX;
-    const x2 = item.sx2 * scaleX;
-    const y = item.sy * scaleY;
+    const sx1 = item.sx1 * scaleX;
+    const sx2 = item.sx2 * scaleX;
+    const sy = item.sy * scaleY;
     const midX = item.midX * scaleX;
-    const arcD = item.arcDepth * scaleY;
-    const strokeW = Math.max(2.5, w * 0.0045);
+    const arcDepth = item.arcDepth * scaleY;
+    const labelX = item.labelX * scaleX;
+    const labelY = item.labelY * scaleY;
+    const anchorX = item.anchorX * scaleX;
 
     ctx.save();
     ctx.beginPath();
-    ctx.moveTo(x1, y);
-    ctx.quadraticCurveTo(midX, y - arcD * 0.65, x2, y);
+    ctx.moveTo(sx1, sy);
+    ctx.quadraticCurveTo(midX, sy - arcDepth * 0.65, sx2, sy);
     ctx.strokeStyle = item.color;
     ctx.globalAlpha = 0.45;
-    ctx.lineWidth = strokeW * 0.7;
-    ctx.setLineDash([8 * scaleX, 6 * scaleX]);
-    ctx.lineCap = "round";
+    ctx.lineWidth = Math.max(2, w * 0.003);
+    ctx.setLineDash([Math.max(5, w * 0.01), Math.max(4, w * 0.008)]);
     ctx.stroke();
     ctx.restore();
 
     ctx.save();
     ctx.beginPath();
-    ctx.moveTo(x1, y);
-    ctx.quadraticCurveTo(midX, y + arcD, x2, y);
+    ctx.moveTo(sx1, sy);
+    ctx.quadraticCurveTo(midX, sy + arcDepth, sx2, sy);
     ctx.strokeStyle = "rgba(11, 11, 13, 0.85)";
-    ctx.lineWidth = strokeW + 4;
+    ctx.lineWidth = Math.max(5, w * 0.008);
     ctx.lineCap = "round";
     ctx.stroke();
 
     ctx.strokeStyle = item.color;
-    ctx.lineWidth = strokeW;
+    ctx.lineWidth = Math.max(3, w * 0.0046);
     ctx.stroke();
     ctx.restore();
 
     const pinR = Math.max(4, w * 0.0065);
-    for (const px of [x1, x2]) {
+    for (const px of [sx1, sx2]) {
       ctx.beginPath();
-      ctx.arc(px, y, pinR + 2, 0, Math.PI * 2);
+      ctx.arc(px, sy, pinR + 1.8, 0, Math.PI * 2);
       ctx.fillStyle = "#0B0B0D";
       ctx.fill();
-
       ctx.beginPath();
-      ctx.arc(px, y, pinR, 0, Math.PI * 2);
+      ctx.arc(px, sy, pinR, 0, Math.PI * 2);
       ctx.fillStyle = item.color;
       ctx.fill();
     }
 
-    const tagText = `${item.trace.label} ${item.trace.cm.toFixed(1)} cm`;
-    const fontSize = Math.max(13, Math.round(w * 0.021));
+    const fontSize = Math.round(Math.max(13, w * 0.021));
     ctx.font = `700 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-    const textMetrics = ctx.measureText(tagText);
-    const padX = Math.round(fontSize * 0.6);
-    const pillW = Math.round(textMetrics.width + padX * 2);
-    const pillH = Math.round(fontSize * 1.65);
-
-    const anchorX = item.anchorX * scaleX;
-    const labelY = item.labelY * scaleY;
-    const labelEdgeX = item.labelX * scaleX;
-    const pillX =
-      item.labelSide === "left"
-        ? Math.max(10, labelEdgeX)
-        : Math.min(w - pillW - 10, labelEdgeX - pillW);
-    const pillY = Math.max(
-      10,
-      Math.min(h - pillH - 10, labelY - pillH / 2)
-    );
+    const tagText = `${item.trace.label} ${item.trace.cm.toFixed(1)}cm`;
+    const textW = ctx.measureText(tagText).width;
+    const pillPadX = Math.round(fontSize * 0.55);
+    const pillW = textW + pillPadX * 2;
+    const pillH = Math.round(fontSize * 1.55);
+    const pillX = item.labelSide === "left" ? labelX : labelX - pillW;
+    const pillY = labelY - pillH / 2;
     const leaderEndX = item.labelSide === "left" ? pillX + pillW : pillX;
 
     ctx.save();
     ctx.beginPath();
-    ctx.moveTo(anchorX, y);
-    ctx.lineTo(leaderEndX, pillY + pillH / 2);
+    ctx.moveTo(anchorX, sy);
+    ctx.lineTo(leaderEndX, labelY);
+    ctx.strokeStyle = "rgba(11, 11, 13, 0.78)";
+    ctx.lineWidth = Math.max(3, w * 0.004);
+    ctx.stroke();
+
     ctx.strokeStyle = item.color;
-    ctx.lineWidth = Math.max(1.5, w * 0.0022);
-    ctx.setLineDash([4, 4]);
+    ctx.lineWidth = Math.max(1.6, w * 0.0022);
+    ctx.setLineDash([4, 3]);
     ctx.stroke();
     ctx.restore();
 
-    const radius = 6;
     ctx.save();
-    ctx.beginPath();
-    ctx.roundRect(pillX, pillY, pillW, pillH, radius);
-    ctx.fillStyle = "rgba(11, 11, 13, 0.90)";
-    ctx.fill();
+    ctx.fillStyle = "rgba(11, 11, 13, 0.92)";
     ctx.strokeStyle = item.color;
-    ctx.lineWidth = Math.max(1.5, w * 0.0022);
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(pillX, pillY, pillW, pillH, 7);
+    ctx.fill();
     ctx.stroke();
 
     ctx.fillStyle = "#FFFFFF";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(tagText, pillX + pillW / 2, pillY + pillH / 2 + 1);
+    ctx.fillText(tagText, pillX + pillW / 2, labelY + 1);
     ctx.restore();
   }
 
-  // Clean dark footer stamp
+  // Branded footer stamp
   ctx.fillStyle = "#151518";
   ctx.fillRect(0, h, w, footerH);
   ctx.strokeStyle = "#26262B";
@@ -1538,35 +2039,30 @@ export async function downloadAnnotatedPhotoPng(params: {
   ctx.lineTo(w, h + 0.5);
   ctx.stroke();
 
-  const footerFont = Math.max(13, Math.round(footerH * 0.28));
-  ctx.fillStyle = "#FF6B00";
-  ctx.font = `800 ${footerFont}px system-ui, -apple-system, sans-serif`;
+  const footerFont = Math.round(Math.max(13, footerH * 0.3));
+  ctx.font = `700 ${footerFont}px system-ui, -apple-system, sans-serif`;
+  ctx.fillStyle = "#FFFFFF";
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
   ctx.fillText(
-    `Personal Nutri Fit · ${params.angleLabel}`,
+    `Personal Nutri Fit · ${params.angleLabel} (${params.weekLabel})`,
     Math.round(w * 0.03),
     h + footerH / 2
   );
 
-  const metaParts = [params.weekLabel, params.dateLabel, params.weightLabel]
-    .filter(Boolean)
-    .join(" · ");
-  ctx.fillStyle = "#D4D4D8";
-  ctx.font = `600 ${footerFont}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+  ctx.font = `700 ${footerFont}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+  ctx.fillStyle = "#FF6B00";
   ctx.textAlign = "right";
-  ctx.fillText(metaParts, w - Math.round(w * 0.03), h + footerH / 2);
+  const rightMeta = params.weightLabel
+    ? `${params.dateLabel} · ${params.weightLabel}`
+    : params.dateLabel;
+  ctx.fillText(rightMeta, Math.round(w * 0.97), h + footerH / 2);
 
-  const dataUrl = canvas.toDataURL("image/png");
   const link = document.createElement("a");
-  link.href = dataUrl;
-  link.download =
-    params.fileName ||
-    `evolucao-${params.angleLabel.toLowerCase()}-${params.dateLabel.replace(
-      /\//g,
-      "-"
-    )}.png`;
-  document.body.appendChild(link);
+  const safeSlug = `${params.weekLabel}_${params.angleLabel}_${params.dateLabel}`
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_");
+  link.download = params.fileName || `evolucao_ideal_${safeSlug}.png`;
+  link.href = canvas.toDataURL("image/png");
   link.click();
-  document.body.removeChild(link);
 }
