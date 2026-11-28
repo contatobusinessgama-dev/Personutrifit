@@ -21,6 +21,7 @@ export type GeminiModelName = (typeof GEMINI_MODELS)[number];
 
 export type FallbackGenerateParams = Omit<GenerateContentParameters, "model"> & {
   preferredModel?: string;
+  timeoutMs?: number;
 };
 
 const FIRST_CHUNK_TIMEOUT_MS = 18000;
@@ -224,8 +225,9 @@ export async function generateWithFallback(
     throw new Error("MISSING_API_KEY");
   }
 
-  const { preferredModel, ...sdkParams } = params;
+  const { preferredModel, timeoutMs, ...sdkParams } = params;
   const modelsToTry = buildRotationList(preferredModel);
+  const effectiveTimeout = Math.max(5000, timeoutMs ?? FIRST_CHUNK_TIMEOUT_MS);
   let lastError: unknown;
 
   for (let i = 0; i < modelsToTry.length; i++) {
@@ -238,7 +240,7 @@ export async function generateWithFallback(
           model,
           config: buildConfigForModel(model, sdkParams.config),
         }),
-        FIRST_CHUNK_TIMEOUT_MS,
+        effectiveTimeout,
         model
       );
       return { response, model };

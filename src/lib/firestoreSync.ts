@@ -1,6 +1,7 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -13,6 +14,14 @@ import {
   where,
   writeBatch,
 } from "firebase/firestore";
+import {
+  AiBodyMeasurementsEstimate,
+  CircumferenceKey,
+  CircumferenceTraceLine,
+  PhotoAngle,
+  PhotoTraceOverlays,
+  WeeklyPhotoRecord,
+} from "../utils/weeklyPhotoStorage";
 import { EXERCISE_MAP } from "../data/exercises";
 import {
   AchievementCategory,
@@ -1324,3 +1333,374 @@ export async function loadCloudUserState(
     unlockedBadges,
   };
 }
+
+// ==================== CROSS-DEVICE WEEKLY PROGRESS PHOTOS ====================
+
+const VALID_PHOTO_DATA_URL_REGEX =
+  /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+const VALID_TRACE_KEYS = new Set<string>([
+  "neckCm",
+  "chestCm",
+  "waistCm",
+  "abdomenCm",
+  "hipCm",
+  "armRightCm",
+  "armLeftCm",
+  "thighRightCm",
+  "thighLeftCm",
+  "calfCm",
+]);
+
+function sanitizePhotoForFirestore(val?: string): string | undefined {
+  if (!val || typeof val !== "string") return undefined;
+  const trimmed = val.trim();
+  if (
+    trimmed.length < 30 ||
+    trimmed.length > 220000 ||
+    !VALID_PHOTO_DATA_URL_REGEX.test(trimmed)
+  ) {
+    return undefined;
+  }
+  return trimmed;
+}
+
+function sanitizeTraceListForCloud(
+  list?: CircumferenceTraceLine[]
+): CircumferenceTraceLine[] | undefined {
+  if (!Array.isArray(list)) return undefined;
+  const cleaned: CircumferenceTraceLine[] = [];
+  for (const item of list.slice(0, 12)) {
+    if (!item || typeof item !== "object") continue;
+    if (!VALID_TRACE_KEYS.has(item.key)) continue;
+    cleaned.push({
+      key: item.key as CircumferenceKey,
+      label: clampStr(String(item.label || item.key), 40, item.key),
+      cm: clampNum(Number(item.cm || 0), 10, 250),
+      x1: clampInt(Number(item.x1 || 0), 0, 1000),
+      x2: clampInt(Number(item.x2 || 0), 0, 1000),
+      y: clampInt(Number(item.y || 0), 0, 1000),
+    });
+  }
+  return cleaned;
+}
+
+function sanitizeAiMeasurementsForCloud(
+  est?: AiBodyMeasurementsEstimate
+): Record<string, unknown> | undefined {
+  if (!est) return undefined;
+
+  const validAngles: PhotoAngle[] = Array.isArray(est.anglesAnalyzed)
+    ? est.anglesAnalyzed.filter(
+        (a): a is PhotoAngle => a === "front" || a === "side" || a === "back"
+      )
+    : [];
+  const anglesAnalyzed: PhotoAngle[] =
+    validAngles.length > 0 ? validAngles.slice(0, 3) : ["front"];
+
+  const out: Record<string, unknown> = {
+    analyzedAt: clampStr(est.analyzedAt || new Date().toISOString(), 40, new Date().toISOString()),
+    anglesAnalyzed,
+    neckCm: clampNum(est.neckCm, 15, 80),
+    chestCm: clampNum(est.chestCm, 45, 220),
+    waistCm: clampNum(est.waistCm, 30, 250),
+    abdomenCm: clampNum(est.abdomenCm, 30, 250),
+    hipCm: clampNum(est.hipCm, 45, 250),
+    armRightCm: clampNum(est.armRightCm, 10, 100),
+    armLeftCm: clampNum(est.armLeftCm, 10, 100),
+    thighRightCm: clampNum(est.thighRightCm, 20, 150),
+    thighLeftCm: clampNum(est.thighLeftCm, 20, 150),
+    calfCm: clampNum(est.calfCm, 15, 90),
+    confidence:
+      est.confidence === "alta" || est.confidence === "baixa"
+        ? est.confidence
+        : "media",
+    visualSummary: clampStr(
+      est.visualSummary,
+      2000,
+      "Análise visual estimada pela IA."
+    ),
+  };
+
+  if (typeof est.bodyDetected === "boolean") {
+    out.bodyDetected = est.bodyDetected;
+  }
+  if (typeof est.estimatedBodyFatPct === "number" && Number.isFinite(est.estimatedBodyFatPct)) {
+    out.estimatedBodyFatPct = clampNum(est.estimatedBodyFatPct, 3, 65);
+  }
+  if (typeof est.leanMassKg === "number" && Number.isFinite(est.leanMassKg)) {
+    out.leanMassKg = clampNum(est.leanMassKg, 15, 220);
+  }
+  if (typeof est.fatMassKg === "number" && Number.isFinite(est.fatMassKg)) {
+    out.fatMassKg = clampNum(est.fatMassKg, 1, 220);
+  }
+  if (typeof est.waistToHipRatio === "number" && Number.isFinite(est.waistToHipRatio)) {
+    out.waistToHipRatio = clampNum(est.waistToHipRatio, 0.3, 2.5);
+  }
+  if (typeof est.waistToHeightRatio === "number" && Number.isFinite(est.waistToHeightRatio)) {
+    out.waistToHeightRatio = clampNum(est.waistToHeightRatio, 0.2, 1.5);
+  }
+  if (
+    est.waistToHeightStatus === "Excelente" ||
+    est.waistToHeightStatus === "Saudável" ||
+    est.waistToHeightStatus === "Atenção"
+  ) {
+    out.waistToHeightStatus = est.waistToHeightStatus;
+  }
+  if (typeof est.armSymmetryDiffCm === "number" && Number.isFinite(est.armSymmetryDiffCm)) {
+    out.armSymmetryDiffCm = clampNum(est.armSymmetryDiffCm, 0, 30);
+  }
+  if (typeof est.thighSymmetryDiffCm === "number" && Number.isFinite(est.thighSymmetryDiffCm)) {
+    out.thighSymmetryDiffCm = clampNum(est.thighSymmetryDiffCm, 0, 40);
+  }
+  if (typeof est.postureAnalysis === "string" && est.postureAnalysis.trim()) {
+    out.postureAnalysis = clampStr(est.postureAnalysis, 2000);
+  }
+  if (Array.isArray(est.strengths) && est.strengths.length > 0) {
+    const cleaned = est.strengths
+      .map((s) => clampStr(String(s || ""), 300))
+      .filter(Boolean)
+      .slice(0, 6);
+    if (cleaned.length > 0) out.strengths = cleaned;
+  }
+  if (Array.isArray(est.priorityFocus) && est.priorityFocus.length > 0) {
+    const cleaned = est.priorityFocus
+      .map((s) => clampStr(String(s || ""), 300))
+      .filter(Boolean)
+      .slice(0, 6);
+    if (cleaned.length > 0) out.priorityFocus = cleaned;
+  }
+  if (typeof est.evolutionNote === "string" && est.evolutionNote.trim()) {
+    out.evolutionNote = clampStr(est.evolutionNote, 2000);
+  }
+  if (typeof est.photoTip === "string" && est.photoTip.trim()) {
+    out.photoTip = clampStr(est.photoTip, 1000);
+  }
+  if (
+    typeof est.savedToEvolutionDate === "string" &&
+    /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(est.savedToEvolutionDate)
+  ) {
+    out.savedToEvolutionDate = est.savedToEvolutionDate;
+  }
+  if (est.overlays && typeof est.overlays === "object") {
+    const cleanOverlays: PhotoTraceOverlays = {};
+    const front = sanitizeTraceListForCloud(est.overlays.front);
+    const side = sanitizeTraceListForCloud(est.overlays.side);
+    const back = sanitizeTraceListForCloud(est.overlays.back);
+    if (front !== undefined) cleanOverlays.front = front;
+    if (side !== undefined) cleanOverlays.side = side;
+    if (back !== undefined) cleanOverlays.back = back;
+    if (Object.keys(cleanOverlays).length > 0) {
+      out.overlays = cleanOverlays;
+    }
+  }
+
+  return out;
+}
+
+function mapCloudDocToWeeklyPhotoRecord(
+  docId: string,
+  d: Record<string, unknown>
+): WeeklyPhotoRecord {
+  const photos: Partial<Record<PhotoAngle, string>> = {};
+  if (typeof d.photoFront === "string" && d.photoFront.startsWith("data:image/")) {
+    photos.front = d.photoFront;
+  }
+  if (typeof d.photoSide === "string" && d.photoSide.startsWith("data:image/")) {
+    photos.side = d.photoSide;
+  }
+  if (typeof d.photoBack === "string" && d.photoBack.startsWith("data:image/")) {
+    photos.back = d.photoBack;
+  }
+
+  const photoDates: Partial<Record<PhotoAngle, string>> = {};
+  if (typeof d.photoFrontDate === "string") photoDates.front = d.photoFrontDate;
+  if (typeof d.photoSideDate === "string") photoDates.side = d.photoSideDate;
+  if (typeof d.photoBackDate === "string") photoDates.back = d.photoBackDate;
+
+  const updatedTs = d.updatedAt as
+    | { toDate?: () => Date }
+    | undefined;
+
+  return {
+    id: docId,
+    weekLabel:
+      typeof d.weekLabel === "string" && d.weekLabel.trim()
+        ? d.weekLabel.trim()
+        : "Semana 1",
+    date:
+      typeof d.photoDate === "string" && /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(d.photoDate)
+        ? d.photoDate
+        : new Date().toISOString().slice(0, 10),
+    weightKg:
+      typeof d.weightKg === "number" && Number.isFinite(d.weightKg)
+        ? d.weightKg
+        : undefined,
+    note: typeof d.note === "string" ? d.note : "",
+    photos,
+    photoDates,
+    aiMeasurements:
+      d.aiMeasurements && typeof d.aiMeasurements === "object"
+        ? (d.aiMeasurements as AiBodyMeasurementsEstimate)
+        : undefined,
+    updatedAt:
+      updatedTs?.toDate?.()?.toISOString?.() || new Date().toISOString(),
+  };
+}
+
+export function subscribeCloudProgressPhotos(
+  uid: string,
+  onRecords: (records: WeeklyPhotoRecord[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const colPath = `users/${uid}/progressPhotos`;
+  const q = query(
+    collection(db, "users", uid, "progressPhotos"),
+    where("userId", "==", uid)
+  );
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((docSnap) =>
+          mapCloudDocToWeeklyPhotoRecord(
+            docSnap.id,
+            docSnap.data() as Record<string, unknown>
+          )
+        )
+        .sort(
+          (a, b) =>
+            b.date.localeCompare(a.date) || b.updatedAt.localeCompare(a.updatedAt)
+        );
+      onRecords(list);
+    },
+    (error) => {
+      if (auth.currentUser?.uid !== uid) return;
+      try {
+        handleFirestoreError(error, OperationType.LIST, colPath);
+      } catch (wrapped) {
+        onError?.(wrapped);
+      }
+    }
+  );
+}
+
+export async function upsertCloudProgressPhotoRecord(
+  uid: string,
+  record: WeeklyPhotoRecord
+): Promise<void> {
+  const safeId = sanitizeId(record.id, "week");
+  const docPath = `users/${uid}/progressPhotos/${safeId}`;
+  const ref = doc(db, "users", uid, "progressPhotos", safeId);
+
+  const photoFront = sanitizePhotoForFirestore(record.photos?.front);
+  const photoSide = sanitizePhotoForFirestore(record.photos?.side);
+  const photoBack = sanitizePhotoForFirestore(record.photos?.back);
+  const cleanAi = sanitizeAiMeasurementsForCloud(record.aiMeasurements);
+
+  const safeDate = sanitizeDateIso(record.date);
+  const safeWeekLabel = clampStr(record.weekLabel, 40, "Semana 1");
+  const safeNote = clampStr(record.note || "", 120);
+
+  let existsSnap = false;
+  try {
+    const snap = await getDoc(ref);
+    existsSnap = snap.exists();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, docPath);
+  }
+
+  try {
+    if (existsSnap) {
+      const updatePayload: Record<string, unknown> = {
+        weekLabel: safeWeekLabel,
+        photoDate: safeDate,
+        weightKg:
+          typeof record.weightKg === "number" &&
+          Number.isFinite(record.weightKg) &&
+          record.weightKg >= 30 &&
+          record.weightKg <= 300
+            ? Number(record.weightKg.toFixed(1))
+            : deleteField(),
+        note: safeNote ? safeNote : deleteField(),
+        photoFront: photoFront ?? deleteField(),
+        photoSide: photoSide ?? deleteField(),
+        photoBack: photoBack ?? deleteField(),
+        photoFrontDate:
+          photoFront && record.photoDates?.front
+            ? sanitizeDateIso(record.photoDates.front)
+            : deleteField(),
+        photoSideDate:
+          photoSide && record.photoDates?.side
+            ? sanitizeDateIso(record.photoDates.side)
+            : deleteField(),
+        photoBackDate:
+          photoBack && record.photoDates?.back
+            ? sanitizeDateIso(record.photoDates.back)
+            : deleteField(),
+        aiMeasurements: cleanAi ?? deleteField(),
+        updatedAt: serverTimestamp(),
+      };
+      await updateDoc(ref, updatePayload);
+    } else {
+      const createPayload: Record<string, unknown> = {
+        userId: uid,
+        weekLabel: safeWeekLabel,
+        photoDate: safeDate,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (
+        typeof record.weightKg === "number" &&
+        Number.isFinite(record.weightKg) &&
+        record.weightKg >= 30 &&
+        record.weightKg <= 300
+      ) {
+        createPayload.weightKg = Number(record.weightKg.toFixed(1));
+      }
+      if (safeNote) createPayload.note = safeNote;
+      if (photoFront) {
+        createPayload.photoFront = photoFront;
+        createPayload.photoFrontDate = sanitizeDateIso(
+          record.photoDates?.front || safeDate
+        );
+      }
+      if (photoSide) {
+        createPayload.photoSide = photoSide;
+        createPayload.photoSideDate = sanitizeDateIso(
+          record.photoDates?.side || safeDate
+        );
+      }
+      if (photoBack) {
+        createPayload.photoBack = photoBack;
+        createPayload.photoBackDate = sanitizeDateIso(
+          record.photoDates?.back || safeDate
+        );
+      }
+      if (cleanAi) {
+        createPayload.aiMeasurements = cleanAi;
+      }
+      await setDoc(ref, createPayload);
+    }
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      existsSnap ? OperationType.UPDATE : OperationType.CREATE,
+      docPath
+    );
+  }
+}
+
+export async function deleteCloudProgressPhotoRecord(
+  uid: string,
+  recordId: string
+): Promise<void> {
+  const safeId = sanitizeId(recordId, "week");
+  const docPath = `users/${uid}/progressPhotos/${safeId}`;
+  try {
+    await deleteDoc(doc(db, "users", uid, "progressPhotos", safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, docPath);
+  }
+}
+

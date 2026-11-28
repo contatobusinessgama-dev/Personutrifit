@@ -1,8 +1,36 @@
 export type PhotoAngle = "front" | "side" | "back";
 
+export type CircumferenceKey =
+  | "neckCm"
+  | "chestCm"
+  | "waistCm"
+  | "abdomenCm"
+  | "hipCm"
+  | "armRightCm"
+  | "armLeftCm"
+  | "thighRightCm"
+  | "thighLeftCm"
+  | "calfCm";
+
+export interface CircumferenceTraceLine {
+  key: CircumferenceKey;
+  label: string;
+  cm: number;
+  x1: number; // 0..1000 normalized X start on image
+  x2: number; // 0..1000 normalized X end on image
+  y: number; // 0..1000 normalized Y position on image
+}
+
+export interface PhotoTraceOverlays {
+  front?: CircumferenceTraceLine[];
+  side?: CircumferenceTraceLine[];
+  back?: CircumferenceTraceLine[];
+}
+
 export interface AiBodyMeasurementsEstimate {
   analyzedAt: string;
   anglesAnalyzed: PhotoAngle[];
+  bodyDetected?: boolean;
   neckCm: number;
   chestCm: number;
   waistCm: number;
@@ -14,10 +42,21 @@ export interface AiBodyMeasurementsEstimate {
   thighLeftCm: number;
   calfCm: number;
   estimatedBodyFatPct?: number;
+  leanMassKg?: number;
+  fatMassKg?: number;
+  waistToHipRatio?: number;
+  waistToHeightRatio?: number;
+  waistToHeightStatus?: "Excelente" | "Saudável" | "Atenção";
+  armSymmetryDiffCm?: number;
+  thighSymmetryDiffCm?: number;
   confidence: "alta" | "media" | "baixa";
   visualSummary: string;
+  postureAnalysis?: string;
+  strengths?: string[];
+  priorityFocus?: string[];
   evolutionNote?: string;
   photoTip?: string;
+  overlays?: PhotoTraceOverlays;
   savedToEvolutionDate?: string;
 }
 
@@ -37,10 +76,48 @@ const DB_NAME = "personal_nutri_fit_weekly_photos_v1";
 const STORE_NAME = "weekly_photo_records";
 const FALLBACK_LS_KEY = "personal_nutri_fit_weekly_photos_fallback_v1";
 
+const CLOUD_PHOTO_MAX_CHARS = 215_000;
+
+async function encodeImageElementForCloud(
+  img: HTMLImageElement
+): Promise<string> {
+  const attempts: { maxSide: number; quality: number }[] = [
+    { maxSide: 860, quality: 0.78 },
+    { maxSide: 760, quality: 0.7 },
+    { maxSide: 680, quality: 0.62 },
+    { maxSide: 560, quality: 0.54 },
+  ];
+
+  let latest = "";
+  for (const attempt of attempts) {
+    const scale = Math.min(1, attempt.maxSide / Math.max(img.width, img.height));
+    const targetWidth = Math.max(1, Math.round(img.width * scale));
+    const targetHeight = Math.max(1, Math.round(img.height * scale));
+
+    const canvas = document.createElement("canvas");
+    canvas.width = targetWidth;
+    canvas.height = targetHeight;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      throw new Error("Navegador sem suporte para processamento de imagem.");
+    }
+
+    ctx.fillStyle = "#0B0B0D";
+    ctx.fillRect(0, 0, targetWidth, targetHeight);
+    ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
+
+    latest = canvas.toDataURL("image/jpeg", attempt.quality);
+    if (latest.length <= CLOUD_PHOTO_MAX_CHARS) {
+      return latest;
+    }
+  }
+  return latest;
+}
+
 /**
  * Compresses an uploaded body progress photo into a sharp JPEG Data URL
- * preserving its natural aspect ratio (max 960px on the longest side, ~80-150KB)
- * so full-body Frente/Lado/Costas photos remain crisp without exceeding browser storage.
+ * preserving its natural aspect ratio and fitting comfortably within
+ * cross-device cloud sync limits (celular <-> computador).
  */
 export async function compressProgressPhoto(file: File): Promise<string> {
   if (!file.type.startsWith("image/")) {
@@ -66,28 +143,25 @@ export async function compressProgressPhoto(file: File): Promise<string> {
     el.src = dataUrl;
   });
 
-  const maxSide = 960;
-  const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
-  const targetWidth = Math.max(1, Math.round(img.width * scale));
-  const targetHeight = Math.max(1, Math.round(img.height * scale));
+  return encodeImageElementForCloud(img);
+}
 
-  const canvas = document.createElement("canvas");
-  canvas.width = targetWidth;
-  canvas.height = targetHeight;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) {
-    throw new Error("Navegador sem suporte para processamento de imagem.");
+/**
+ * Re-compresses an existing local Data URL photo if needed so it fits within
+ * Firestore cloud sync size limits when migrating older device-only photos.
+ */
+export async function shrinkDataUrlForCloud(dataUrl: string): Promise<string> {
+  if (!dataUrl || dataUrl.length <= CLOUD_PHOTO_MAX_CHARS) {
+    return dataUrl;
   }
-
-  ctx.fillStyle = "#0B0B0D";
-  ctx.fillRect(0, 0, targetWidth, targetHeight);
-  ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
-
-  let compressed = canvas.toDataURL("image/jpeg", 0.82);
-  if (compressed.length > 260_000) {
-    compressed = canvas.toDataURL("image/jpeg", 0.68);
-  }
-  return compressed;
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () =>
+      reject(new Error("Não foi possível reprocessar a foto para nuvem."));
+    el.src = dataUrl;
+  });
+  return encodeImageElementForCloud(img);
 }
 
 function openPhotoDb(): Promise<IDBDatabase | null> {

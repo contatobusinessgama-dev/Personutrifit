@@ -328,6 +328,52 @@
         "unlockedDate",
         "unlockedAt"
       ]
+    },
+    "ProgressPhotoRecord": {
+      "title": "ProgressPhotoRecord",
+      "description": "Registro semanal de fotos de evolução (Frente, Lado e Costas) sincronizado em nuvem entre celular e computador, com data, peso e análise antropométrica por IA.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "weekLabel": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "photoDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "weightKg": { "type": "number" },
+        "note": { "type": "string", "maxLength": 120 },
+        "photoFront": { "type": "string", "maxLength": 220000 },
+        "photoSide": { "type": "string", "maxLength": 220000 },
+        "photoBack": { "type": "string", "maxLength": 220000 },
+        "photoFrontDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "photoSideDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "photoBackDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "aiMeasurements": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "weekLabel", "photoDate", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -366,6 +412,10 @@
     "/users/{userId}/achievements/{badgeId}": {
       "schema": { "$ref": "#/entities/UserAchievement" },
       "description": "Badges e conquistas desbloqueadas pelo aluno com data de desbloqueio."
+    },
+    "/users/{userId}/progressPhotos/{recordId}": {
+      "schema": { "$ref": "#/entities/ProgressPhotoRecord" },
+      "description": "Fotos de evolução semanal (Frente, Lado e Costas) e análise corporal IA sincronizadas entre dispositivos."
     }
   }
 }

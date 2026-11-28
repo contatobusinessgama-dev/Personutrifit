@@ -64,8 +64,9 @@ const PRIMARY_NAV_ITEMS: {
 }[] = [
   { id: "inicio", label: "Início", icon: Home },
   { id: "treinos", label: "Treinos", icon: Dumbbell },
-  { id: "personal", label: "Personal IA", icon: Sparkles },
-  { id: "nutri", label: "Nutri IA", icon: Utensils },
+  { id: "biblioteca", label: "Biblioteca", icon: BookOpen },
+  { id: "personal", label: "Personal", icon: Sparkles },
+  { id: "nutri", label: "Nutri", icon: Utensils },
   { id: "evolucao", label: "Evolução", icon: TrendingUp },
 ];
 
@@ -1222,7 +1223,7 @@ export default function App() {
                     activeTab === "admin" ? "text-white" : "text-[#FF6B00]"
                   }`}
                 />
-                <span className="hidden xs:inline">Admin</span>
+                <span className="hidden sm:inline">Admin</span>
               </button>
             )}
 
@@ -1239,11 +1240,11 @@ export default function App() {
               }`}
             >
               <BookOpen
-                className={`w-3.5 h-3.5 ${
+                className={`w-3.5 h-3.5 shrink-0 ${
                   activeTab === "biblioteca" ? "text-white" : "text-[#FF6B00]"
                 }`}
               />
-              <span className="hidden xs:inline">Biblioteca</span>
+              <span className="hidden sm:inline">Biblioteca</span>
             </button>
 
             <button
@@ -1415,7 +1416,7 @@ export default function App() {
           aria-label="Navegação inferior"
           className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-[#0B0B0D]/95 backdrop-blur-md border-t border-[#E2E8F0] dark:border-[#26262B] pb-safe transition-colors"
         >
-          <div className="grid grid-cols-5 h-16 items-center">
+          <div className="grid grid-cols-6 h-16 items-center">
             {PRIMARY_NAV_ITEMS.map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.id;
@@ -1427,7 +1428,7 @@ export default function App() {
                   transition={CARD_HOVER_TRANSITION}
                   aria-current={active ? "page" : undefined}
                   onClick={() => handleNavigateTab(item.id)}
-                  className={`relative h-full flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
+                  className={`relative h-full px-0.5 flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
                     active
                       ? "text-[#FF6B00]"
                       : "text-[#64748B] dark:text-[#A1A1AA] hover:text-[#0F172A] dark:hover:text-white"
@@ -1438,7 +1439,7 @@ export default function App() {
                       layoutId="bianco-mobile-nav-active"
                       transition={NAV_SPRING}
                       aria-hidden="true"
-                      className="absolute top-0 left-1/2 -translate-x-1/2 h-[2.5px] w-9 rounded-b-full bg-[#FF6B00] shadow-[0_2px_10px_rgba(255,107,0,0.6)]"
+                      className="absolute top-0 left-1/2 -translate-x-1/2 h-[2.5px] w-8 rounded-b-full bg-[#FF6B00] shadow-[0_2px_10px_rgba(255,107,0,0.6)]"
                     />
                   )}
                   <motion.span
@@ -1446,7 +1447,7 @@ export default function App() {
                     transition={CARD_HOVER_TRANSITION}
                     className="inline-flex"
                   >
-                    <Icon className="w-5 h-5" />
+                    <Icon className="w-[18px] h-[18px]" />
                   </motion.span>
                   <span className="text-[10px] font-semibold tracking-tight whitespace-nowrap">
                     {item.label}

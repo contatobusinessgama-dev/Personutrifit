@@ -1,6 +1,33 @@
 import { Type } from "@google/genai";
 import { generateWithFallback } from "./gemini.ts";
 
+export type CircumferenceKey =
+  | "neckCm"
+  | "chestCm"
+  | "waistCm"
+  | "abdomenCm"
+  | "hipCm"
+  | "armRightCm"
+  | "armLeftCm"
+  | "thighRightCm"
+  | "thighLeftCm"
+  | "calfCm";
+
+export interface CircumferenceTraceLine {
+  key: CircumferenceKey;
+  label: string;
+  cm: number;
+  x1: number; // 0..1000 normalized X start on image
+  x2: number; // 0..1000 normalized X end on image
+  y: number; // 0..1000 normalized Y position on image
+}
+
+export interface PhotoTraceOverlays {
+  front?: CircumferenceTraceLine[];
+  side?: CircumferenceTraceLine[];
+  back?: CircumferenceTraceLine[];
+}
+
 export interface BodyMeasurementPhotoInput {
   front?: string;
   side?: string;
@@ -31,6 +58,7 @@ export interface PreviousBodyMeasurementInput {
 }
 
 export interface BodyMeasurementsAiResponse {
+  bodyDetected: boolean;
   neckCm: number;
   chestCm: number;
   waistCm: number;
@@ -42,13 +70,39 @@ export interface BodyMeasurementsAiResponse {
   thighLeftCm: number;
   calfCm: number;
   estimatedBodyFatPct: number;
+  leanMassKg: number;
+  fatMassKg: number;
+  waistToHipRatio: number;
+  waistToHeightRatio: number;
+  waistToHeightStatus: "Excelente" | "Saudável" | "Atenção";
+  armSymmetryDiffCm: number;
+  thighSymmetryDiffCm: number;
   confidence: "alta" | "media" | "baixa";
   visualSummary: string;
+  postureAnalysis: string;
+  strengths: string[];
+  priorityFocus: string[];
   evolutionNote: string;
   photoTip: string;
+  overlays: PhotoTraceOverlays;
   anglesAnalyzed: ("front" | "side" | "back")[];
   model?: string;
 }
+
+const KEY_LABELS: Record<CircumferenceKey, string> = {
+  neckCm: "Pescoço",
+  chestCm: "Peito",
+  waistCm: "Cintura",
+  abdomenCm: "Barriga",
+  hipCm: "Quadril",
+  armRightCm: "Braço D",
+  armLeftCm: "Braço E",
+  thighRightCm: "Coxa D",
+  thighLeftCm: "Coxa E",
+  calfCm: "Panturrilha",
+};
+
+const VALID_KEYS = new Set<string>(Object.keys(KEY_LABELS));
 
 function parseDataUrl(
   dataUrl?: string
@@ -64,7 +118,12 @@ function parseDataUrl(
   return { mimeType, data };
 }
 
-function clampMetric(value: unknown, min: number, max: number, fallback: number): number {
+function clampMetric(
+  value: unknown,
+  min: number,
+  max: number,
+  fallback: number
+): number {
   const n = typeof value === "number" ? value : Number(value);
   if (!Number.isFinite(n)) return fallback;
   const clamped = Math.min(max, Math.max(min, n));
@@ -72,11 +131,138 @@ function clampMetric(value: unknown, min: number, max: number, fallback: number)
 }
 
 function normalizeConfidence(val: unknown): "alta" | "media" | "baixa" {
-  const s = String(val || "").toLowerCase().trim();
+  const s = String(val || "")
+    .toLowerCase()
+    .trim();
   if (s === "alta" || s === "high") return "alta";
   if (s === "baixa" || s === "low") return "baixa";
   return "media";
 }
+
+function sanitizeStringArray(val: unknown, fallback: string[]): string[] {
+  if (!Array.isArray(val)) return fallback;
+  const cleaned = val
+    .map((v) => (typeof v === "string" ? v.trim() : ""))
+    .filter((v) => v.length > 0)
+    .slice(0, 4);
+  return cleaned.length > 0 ? cleaned : fallback;
+}
+
+/**
+ * Computes US Navy circumference body fat % to cross-calibrate visual AI estimate
+ * and avoid unrealistic jumps.
+ */
+function computeUsNavyBodyFatPct(params: {
+  sex: string;
+  heightCm: number;
+  neckCm: number;
+  abdomenCm: number;
+  waistCm: number;
+  hipCm: number;
+}): number | null {
+  const { sex, heightCm, neckCm, abdomenCm, waistCm, hipCm } = params;
+  if (heightCm < 120 || heightCm > 230 || neckCm < 24) return null;
+
+  try {
+    if (sex === "F") {
+      const sum = waistCm + hipCm - neckCm;
+      if (sum <= 10) return null;
+      const bf =
+        163.205 * Math.log10(sum) - 97.684 * Math.log10(heightCm) - 78.387;
+      if (!Number.isFinite(bf)) return null;
+      return Math.min(52, Math.max(10, Number(bf.toFixed(1))));
+    } else {
+      const diff = abdomenCm - neckCm;
+      if (diff <= 8) return null;
+      const bf =
+        86.01 * Math.log10(diff) - 70.041 * Math.log10(heightCm) + 36.76;
+      if (!Number.isFinite(bf)) return null;
+      return Math.min(48, Math.max(5, Number(bf.toFixed(1))));
+    }
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeTraceList(
+  rawList: unknown,
+  metrics: Record<CircumferenceKey, number>,
+  bodyDetected: boolean
+): CircumferenceTraceLine[] {
+  if (!bodyDetected || !Array.isArray(rawList)) return [];
+  const seen = new Set<string>();
+  const cleaned: CircumferenceTraceLine[] = [];
+
+  for (const item of rawList) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const key = String(rec.key || "").trim();
+    if (!VALID_KEYS.has(key) || seen.has(key)) continue;
+
+    const rawX1 = Number(rec.x1);
+    const rawX2 = Number(rec.x2);
+    const rawY = Number(rec.y);
+    if (
+      !Number.isFinite(rawX1) ||
+      !Number.isFinite(rawX2) ||
+      !Number.isFinite(rawY)
+    ) {
+      continue;
+    }
+
+    const left = Math.max(20, Math.min(960, Math.min(rawX1, rawX2)));
+    const right = Math.max(40, Math.min(980, Math.max(rawX1, rawX2)));
+    const y = Math.max(40, Math.min(960, rawY));
+
+    // Must have meaningful horizontal width (>= 25 / 1000 = 2.5% of image width)
+    if (right - left < 25) continue;
+
+    seen.add(key);
+    const typedKey = key as CircumferenceKey;
+    cleaned.push({
+      key: typedKey,
+      label: KEY_LABELS[typedKey],
+      cm: metrics[typedKey],
+      x1: Math.round(left),
+      x2: Math.round(right),
+      y: Math.round(y),
+    });
+  }
+
+  return cleaned.sort((a, b) => a.y - b.y);
+}
+
+const TRACE_ARRAY_SCHEMA = {
+  type: Type.ARRAY,
+  description:
+    "Lista de traços horizontais de circunferência localizados diretamente sobre o corpo nesta foto (escala normalizada 0 a 1000 para X e Y).",
+  items: {
+    type: Type.OBJECT,
+    properties: {
+      key: {
+        type: Type.STRING,
+        description:
+          "Chave exata da circunferência: neckCm, chestCm, waistCm, abdomenCm, hipCm, armRightCm, armLeftCm, thighRightCm, thighLeftCm ou calfCm",
+      },
+      x1: {
+        type: Type.NUMBER,
+        description:
+          "Borda esquerda exata do contorno corporal nessa região (0 = borda esquerda da foto, 1000 = borda direita)",
+      },
+      x2: {
+        type: Type.NUMBER,
+        description:
+          "Borda direita exata do contorno corporal nessa região (0 a 1000, sempre maior que x1)",
+      },
+      y: {
+        type: Type.NUMBER,
+        description:
+          "Altura vertical exata da circunferência no corpo (0 = topo da foto, 1000 = base da foto)",
+      },
+    },
+    required: ["key", "x1", "x2", "y"],
+  },
+};
 
 export async function analyzeBodyMeasurementsFromPhotos(params: {
   photos: BodyMeasurementPhotoInput;
@@ -84,10 +270,26 @@ export async function analyzeBodyMeasurementsFromPhotos(params: {
   photoDate?: string;
   previousMeasurements?: PreviousBodyMeasurementInput | null;
 }): Promise<BodyMeasurementsAiResponse> {
-  const angleList: { key: "front" | "side" | "back"; label: string; raw?: string }[] = [
-    { key: "front", label: "Foto 1: FRENTE (vista frontal)", raw: params.photos?.front },
-    { key: "side", label: "Foto 2: LADO (vista lateral/perfil)", raw: params.photos?.side },
-    { key: "back", label: "Foto 3: COSTAS (vista posterior)", raw: params.photos?.back },
+  const angleList: {
+    key: "front" | "side" | "back";
+    label: string;
+    raw?: string;
+  }[] = [
+    {
+      key: "front",
+      label: "Foto FRENTE (chave overlay: front)",
+      raw: params.photos?.front,
+    },
+    {
+      key: "side",
+      label: "Foto LADO (chave overlay: side)",
+      raw: params.photos?.side,
+    },
+    {
+      key: "back",
+      label: "Foto COSTAS (chave overlay: back)",
+      raw: params.photos?.back,
+    },
   ];
 
   const parts: Array<
@@ -114,11 +316,13 @@ export async function analyzeBodyMeasurementsFromPhotos(params: {
     throw new Error("NO_VALID_PHOTOS");
   }
 
-  const sexLabel = params.profile?.sex === "F" ? "Feminino" : "Masculino";
+  const sex = params.profile?.sex === "F" ? "F" : "M";
+  const sexLabel = sex === "F" ? "Feminino" : "Masculino";
   const heightCm = Number(params.profile?.heightCm) || 172;
   const weightKg = Number(params.profile?.weightKg) || 75;
   const age = Number(params.profile?.age) || 29;
-  const firstName = (params.profile?.name || "Atleta").trim().split(/\s+/)[0] || "Atleta";
+  const firstName =
+    (params.profile?.name || "Atleta").trim().split(/\s+/)[0] || "Atleta";
 
   const prev = params.previousMeasurements;
   const prevSummary = prev
@@ -138,77 +342,81 @@ export async function analyzeBodyMeasurementsFromPhotos(params: {
     : "Nenhuma medição anterior registrada.";
 
   const promptText = [
-    `Você é um avaliador físico especialista em antropometria visual da plataforma Personal Nutri Fit.`,
-    `Analise as ${anglesAnalyzed.length} foto(s) corporais enviadas (${anglesAnalyzed.join(", ")}) junto com a altura e peso de referência do aluno para estimar todas as circunferências corporais em centímetros (cm) com coerência anatômica.`,
+    `Você é um avaliador físico especialista em antropometria visual, composição corporal e avaliação postural da plataforma Personal Nutri Fit.`,
+    `Analise cuidadosamente as ${anglesAnalyzed.length} foto(s) corporais enviadas (${anglesAnalyzed.join(", ")}) junto com a escala real de altura (${heightCm} cm) e peso (${weightKg} kg) de ${firstName}.`,
     "",
-    "DADOS DE CALIBRAÇÃO ANTROPOMÉTRICA DO ALUNO:",
+    "DADOS BIOMÉTRICOS DE CALIBRAÇÃO:",
     `- Aluno: ${firstName} | Sexo: ${sexLabel} | Idade: ${age} anos`,
-    `- Altura de referência (escala): ${heightCm} cm`,
-    `- Peso corporal atual na data da foto: ${weightKg} kg`,
-    `- Data do registro fotográfico: ${params.photoDate || "Hoje"}`,
-    `- Medição anterior para referência de evolução: ${prevSummary}`,
+    `- Altura real (escala vertical): ${heightCm} cm | Peso na data: ${weightKg} kg`,
+    `- Data das fotos: ${params.photoDate || "Hoje"}`,
+    `- Histórico anterior para comparação: ${prevSummary}`,
     "",
-    "INSTRUÇÕES DE CÁLCULO E COERÊNCIA:",
-    "1. Use a altura (cm) e peso (kg) como escala biométrica principal, ajustando pelas proporções reais visíveis nas fotos de frente, lado (especialmente projeção da barriga/abdômen, glúteo e tórax) e costas (largura dorsal, cintura e simetria de braços/pernas).",
-    "2. Estime TODAS as 10 circunferências em cm (1 casa decimal): pescoço, peito/tórax, cintura (parte mais estreita), abdômen/barriga (linha do umbigo), quadril (parte mais larga dos glúteos), braço direito, braço esquerdo, coxa/perna direita, coxa/perna esquerda e panturrilha.",
-    "3. Estime o percentual de gordura visual aproximado (estimatedBodyFatPct).",
-    "4. Se todas as 3 fotos (frente, lado e costas) estiverem visíveis e bem enquadradas, use confidence 'alta' ou 'media'; se faltar ângulo ou o corpo estiver parcialmente visível, use 'media' ou 'baixa' e oriente no campo photoTip.",
-    "5. Escreva visualSummary, evolutionNote e photoTip em português do Brasil, de forma respeitosa, técnica, encorajadora e objetiva (sem citar medicamentos).",
+    "TAREFA 1 — DETECÇÃO CORPORAL E TRAÇOS DE CIRCUNFERÊNCIA NA IMAGEM (MUITO IMPORTANTE):",
+    "- Primeiro, verifique se existe uma pessoa real visível na(s) imagem(ns) e preencha bodyDetected (true/false).",
+    "- Se bodyDetected = true, para CADA foto enviada (overlayFront se houver foto FRENTE, overlaySide se houver foto LADO, overlayBack se houver foto COSTAS), localize com precisão as coordenadas normalizadas (0 a 1000) das linhas horizontais que cruzam exatamente a largura visível do corpo em cada região:",
+    "  * Em overlayFront: localize neckCm, chestCm, waistCm, abdomenCm (linha do umbigo), hipCm, armRightCm (braço à esquerda na foto), armLeftCm (braço à direita na foto), thighRightCm (coxa esquerda na foto), thighLeftCm (coxa direita na foto) e calfCm (se visível na foto).",
+    "  * Em overlaySide: localize neckCm, chestCm, waistCm, abdomenCm (maior projeção frontal da barriga até a lombar), hipCm (projeção do glúteo), thighRightCm e calfCm (os que estiverem visíveis).",
+    "  * Em overlayBack: localize neckCm, chestCm (largura dorsal/costas), waistCm, hipCm, armRightCm, armLeftCm, thighRightCm, thighLeftCm e calfCm (os que estiverem visíveis).",
+    "- Regra de precisão dos traços: x1 deve tocar a borda esquerda real da silhueta daquela parte do corpo na imagem, x2 deve tocar a borda direita real, e y deve ficar na altura anatômica exata da fita métrica. Inclua SOMENTE regiões que realmente aparecem dentro do enquadramento da foto.",
+    "- Se bodyDetected = false, retorne arrays vazios para overlayFront, overlaySide e overlayBack.",
+    "",
+    "TAREFA 2 — ANÁLISE ANTROPOMÉTRICA E POSTURAL COMPLETA:",
+    "1. Estime TODAS as 10 circunferências em cm (1 casa decimal) coerentes entre si, com a altura/peso e com as proporções reais vistas nas fotos (ex.: largura frontal + profundidade lateral da barriga/tórax/quadril).",
+    "2. Estime estimatedBodyFatPct coerente com definição abdominal, cintura, ombros e braços visíveis.",
+    "3. Escreva em português do Brasil, de forma técnica, clara e motivadora (sem citar medicamentos):",
+    "   - visualSummary: diagnóstico objetivo da composição corporal e proporções atuais (2–3 frases).",
+    "   - postureAnalysis: análise postural prática (alinhamento de ombros, cabeça, curvatura lombar/pelve e simetria de tronco/pernas).",
+    "   - strengths: lista de 2 a 3 pontos fortes reais identificados.",
+    "   - priorityFocus: lista de 2 a 3 prioridades práticas de treino/nutrição baseadas nas medidas e proporções vistas.",
+    "   - evolutionNote: comparação objetiva com o registro anterior (ou ponto de partida).",
+    "   - photoTip: dica rápida para melhorar ainda mais a precisão das próximas fotos.",
   ].join("\n");
 
   parts.push({ text: promptText });
 
   const { response, model } = await generateWithFallback({
+    timeoutMs: 35000,
     contents: { parts },
     config: {
       responseMimeType: "application/json",
       responseSchema: {
         type: Type.OBJECT,
         properties: {
-          neckCm: { type: Type.NUMBER, description: "Circunferência do pescoço em cm" },
-          chestCm: { type: Type.NUMBER, description: "Circunferência do peito/tórax em cm" },
-          waistCm: { type: Type.NUMBER, description: "Circunferência da cintura em cm" },
-          abdomenCm: {
-            type: Type.NUMBER,
-            description: "Circunferência da barriga/abdômen na altura do umbigo em cm",
-          },
-          hipCm: { type: Type.NUMBER, description: "Circunferência do quadril/glúteo em cm" },
-          armRightCm: { type: Type.NUMBER, description: "Circunferência do braço direito em cm" },
-          armLeftCm: { type: Type.NUMBER, description: "Circunferência do braço esquerdo em cm" },
-          thighRightCm: {
-            type: Type.NUMBER,
-            description: "Circunferência da coxa/perna direita em cm",
-          },
-          thighLeftCm: {
-            type: Type.NUMBER,
-            description: "Circunferência da coxa/perna esquerda em cm",
-          },
-          calfCm: { type: Type.NUMBER, description: "Circunferência da panturrilha em cm" },
-          estimatedBodyFatPct: {
-            type: Type.NUMBER,
-            description: "Estimativa visual de percentual de gordura corporal (%)",
-          },
-          confidence: {
-            type: Type.STRING,
-            description: "Nível de confiança visual: alta, media ou baixa",
-          },
-          visualSummary: {
-            type: Type.STRING,
+          bodyDetected: {
+            type: Type.BOOLEAN,
             description:
-              "Análise visual clara de 2 a 3 frases sobre proporções, definição e postura observadas",
+              "true se um corpo humano real aparece nas fotos, false se a foto não contém pessoa",
           },
-          evolutionNote: {
-            type: Type.STRING,
-            description:
-              "Nota de comparação com o registro anterior ou diagnóstico inicial para acompanhar nas próximas semanas",
+          neckCm: { type: Type.NUMBER },
+          chestCm: { type: Type.NUMBER },
+          waistCm: { type: Type.NUMBER },
+          abdomenCm: { type: Type.NUMBER },
+          hipCm: { type: Type.NUMBER },
+          armRightCm: { type: Type.NUMBER },
+          armLeftCm: { type: Type.NUMBER },
+          thighRightCm: { type: Type.NUMBER },
+          thighLeftCm: { type: Type.NUMBER },
+          calfCm: { type: Type.NUMBER },
+          estimatedBodyFatPct: { type: Type.NUMBER },
+          confidence: { type: Type.STRING },
+          visualSummary: { type: Type.STRING },
+          postureAnalysis: { type: Type.STRING },
+          strengths: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
           },
-          photoTip: {
-            type: Type.STRING,
-            description:
-              "Dica curta para manter padrão de distância/iluminação ou adicionar ângulos faltantes",
+          priorityFocus: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
           },
+          evolutionNote: { type: Type.STRING },
+          photoTip: { type: Type.STRING },
+          overlayFront: TRACE_ARRAY_SCHEMA,
+          overlaySide: TRACE_ARRAY_SCHEMA,
+          overlayBack: TRACE_ARRAY_SCHEMA,
         },
         required: [
+          "bodyDetected",
           "neckCm",
           "chestCm",
           "waistCm",
@@ -222,6 +430,9 @@ export async function analyzeBodyMeasurementsFromPhotos(params: {
           "estimatedBodyFatPct",
           "confidence",
           "visualSummary",
+          "postureAnalysis",
+          "strengths",
+          "priorityFocus",
           "evolutionNote",
           "photoTip",
         ],
@@ -246,7 +457,9 @@ export async function analyzeBodyMeasurementsFromPhotos(params: {
     throw new Error("INVALID_JSON_MODEL_RESPONSE");
   }
 
-  return {
+  const bodyDetected = Boolean(parsedJson.bodyDetected);
+
+  const metrics: Record<CircumferenceKey, number> = {
     neckCm: clampMetric(parsedJson.neckCm, 25, 65, 37),
     chestCm: clampMetric(parsedJson.chestCm, 60, 180, 98),
     waistCm: clampMetric(parsedJson.waistCm, 45, 180, 82),
@@ -257,20 +470,107 @@ export async function analyzeBodyMeasurementsFromPhotos(params: {
     thighRightCm: clampMetric(parsedJson.thighRightCm, 32, 110, 56),
     thighLeftCm: clampMetric(parsedJson.thighLeftCm, 32, 110, 55.8),
     calfCm: clampMetric(parsedJson.calfCm, 22, 65, 37),
-    estimatedBodyFatPct: clampMetric(parsedJson.estimatedBodyFatPct, 5, 55, 18),
-    confidence: normalizeConfidence(parsedJson.confidence),
+  };
+
+  // Blend AI visual body fat with US Navy circumference equation for reliable calibration
+  const aiBf = clampMetric(parsedJson.estimatedBodyFatPct, 5, 55, 18);
+  const navyBf = computeUsNavyBodyFatPct({
+    sex,
+    heightCm,
+    neckCm: metrics.neckCm,
+    abdomenCm: metrics.abdomenCm,
+    waistCm: metrics.waistCm,
+    hipCm: metrics.hipCm,
+  });
+  const calibratedBf =
+    navyBf !== null
+      ? Number((aiBf * 0.6 + navyBf * 0.4).toFixed(1))
+      : aiBf;
+
+  const fatMassKg = Number(((weightKg * calibratedBf) / 100).toFixed(1));
+  const leanMassKg = Number(Math.max(20, weightKg - fatMassKg).toFixed(1));
+
+  const waistToHipRatio = Number(
+    (metrics.waistCm / Math.max(1, metrics.hipCm)).toFixed(2)
+  );
+  const waistToHeightRatio = Number(
+    (metrics.waistCm / Math.max(1, heightCm)).toFixed(2)
+  );
+  const waistToHeightStatus: "Excelente" | "Saudável" | "Atenção" =
+    waistToHeightRatio < 0.46
+      ? "Excelente"
+      : waistToHeightRatio <= 0.52
+      ? "Saudável"
+      : "Atenção";
+
+  const armSymmetryDiffCm = Number(
+    Math.abs(metrics.armRightCm - metrics.armLeftCm).toFixed(1)
+  );
+  const thighSymmetryDiffCm = Number(
+    Math.abs(metrics.thighRightCm - metrics.thighLeftCm).toFixed(1)
+  );
+
+  const overlays: PhotoTraceOverlays = {};
+  if (anglesAnalyzed.includes("front")) {
+    overlays.front = sanitizeTraceList(
+      parsedJson.overlayFront,
+      metrics,
+      bodyDetected
+    );
+  }
+  if (anglesAnalyzed.includes("side")) {
+    overlays.side = sanitizeTraceList(
+      parsedJson.overlaySide,
+      metrics,
+      bodyDetected
+    );
+  }
+  if (anglesAnalyzed.includes("back")) {
+    overlays.back = sanitizeTraceList(
+      parsedJson.overlayBack,
+      metrics,
+      bodyDetected
+    );
+  }
+
+  return {
+    bodyDetected,
+    ...metrics,
+    estimatedBodyFatPct: calibratedBf,
+    leanMassKg,
+    fatMassKg,
+    waistToHipRatio,
+    waistToHeightRatio,
+    waistToHeightStatus,
+    armSymmetryDiffCm,
+    thighSymmetryDiffCm,
+    confidence: bodyDetected ? normalizeConfidence(parsedJson.confidence) : "baixa",
     visualSummary:
-      typeof parsedJson.visualSummary === "string" && parsedJson.visualSummary.trim()
+      typeof parsedJson.visualSummary === "string" &&
+      parsedJson.visualSummary.trim()
         ? parsedJson.visualSummary.trim()
         : "Análise visual concluída com base nas fotos e nos seus dados de altura e peso.",
+    postureAnalysis:
+      typeof parsedJson.postureAnalysis === "string" &&
+      parsedJson.postureAnalysis.trim()
+        ? parsedJson.postureAnalysis.trim()
+        : "Mantenha postura neutra de frente, lado e costas para acompanhar o alinhamento de ombros, coluna e quadril.",
+    strengths: sanitizeStringArray(parsedJson.strengths, [
+      "Registro fotográfico padronizado iniciado para acompanhar a evolução real.",
+    ]),
+    priorityFocus: sanitizeStringArray(parsedJson.priorityFocus, [
+      "Manter constância nos treinos semanais e acompanhar a redução gradual de abdômen/cintura.",
+    ]),
     evolutionNote:
-      typeof parsedJson.evolutionNote === "string" && parsedJson.evolutionNote.trim()
+      typeof parsedJson.evolutionNote === "string" &&
+      parsedJson.evolutionNote.trim()
         ? parsedJson.evolutionNote.trim()
         : "Salve estas medidas com a data de hoje para comparar a evolução semana a semana.",
     photoTip:
       typeof parsedJson.photoTip === "string" && parsedJson.photoTip.trim()
         ? parsedJson.photoTip.trim()
-        : "Mantenha a mesma distância do espelho e iluminação frontal nas próximas semanas.",
+        : "Mantenha a mesma distância do espelho, corpo inteiro no quadro e boa iluminação frontal.",
+    overlays,
     anglesAnalyzed,
     model,
   };

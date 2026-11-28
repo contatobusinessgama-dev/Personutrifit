@@ -1,12 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { onAuthStateChanged } from "firebase/auth";
 import {
   AlertTriangle,
   Calendar,
   Camera,
   Check,
   CheckCircle2,
+  Cloud,
   Columns2,
+  Download,
   Expand,
+  Eye,
+  EyeOff,
   ImagePlus,
   Plus,
   RefreshCw,
@@ -14,20 +19,34 @@ import {
   Save,
   ScanLine,
   Sparkles,
+  Target,
   Trash2,
   X,
 } from "lucide-react";
 import { getTodayIso } from "../hooks/useBiancoState";
+import { auth } from "../lib/firebase";
+import {
+  deleteCloudProgressPhotoRecord,
+  subscribeCloudProgressPhotos,
+  upsertCloudProgressPhotoRecord,
+} from "../lib/firestoreSync";
 import { BodyMeasurement, StudentProfile } from "../types";
 import {
   AiBodyMeasurementsEstimate,
+  CircumferenceKey,
   compressProgressPhoto,
   deleteWeeklyPhotoRecord,
   loadWeeklyPhotoRecords,
   PhotoAngle,
   saveWeeklyPhotoRecord,
+  shrinkDataUrlForCloud,
   WeeklyPhotoRecord,
 } from "../utils/weeklyPhotoStorage";
+import {
+  AnnotatedProgressPhoto,
+  downloadAnnotatedPhotoPng,
+  getCircumferenceColor,
+} from "./AnnotatedProgressPhoto";
 
 interface WeeklyPhotosCardProps {
   profile: StudentProfile;
@@ -60,19 +79,7 @@ const PHOTO_ANGLES: {
 ];
 
 interface CircumferenceField {
-  key: keyof Pick<
-    AiBodyMeasurementsEstimate,
-    | "abdomenCm"
-    | "waistCm"
-    | "chestCm"
-    | "hipCm"
-    | "thighRightCm"
-    | "thighLeftCm"
-    | "calfCm"
-    | "armRightCm"
-    | "armLeftCm"
-    | "neckCm"
-  >;
+  key: CircumferenceKey;
   label: string;
   shortLabel: string;
   preferLower?: boolean;
@@ -89,6 +96,13 @@ const CIRCUMFERENCE_FIELDS: CircumferenceField[] = [
   { key: "armRightCm", label: "Braço Direito", shortLabel: "Braço D" },
   { key: "armLeftCm", label: "Braço Esquerdo", shortLabel: "Braço E" },
   { key: "neckCm", label: "Pescoço", shortLabel: "Pescoço" },
+];
+
+const TRACE_LEGEND = [
+  { label: "Barriga / Cintura", color: "#FF6B00" },
+  { label: "Peito / Pescoço", color: "#38BDF8" },
+  { label: "Quadril / Pernas", color: "#10B981" },
+  { label: "Braços", color: "#F59E0B" },
 ];
 
 function formatDateBr(isoDate?: string): string {
@@ -114,6 +128,15 @@ function countPhotos(record?: WeeklyPhotoRecord | null): number {
   return count;
 }
 
+function countOverlays(est?: AiBodyMeasurementsEstimate): number {
+  if (!est?.overlays) return 0;
+  return (
+    (est.overlays.front?.length || 0) +
+    (est.overlays.side?.length || 0) +
+    (est.overlays.back?.length || 0)
+  );
+}
+
 function createWeekRecord(
   weekNumber: number,
   currentWeightKg: number
@@ -132,6 +155,13 @@ function createWeekRecord(
   };
 }
 
+function sortRecordsByDateDesc(list: WeeklyPhotoRecord[]): WeeklyPhotoRecord[] {
+  return [...list].sort(
+    (a, b) =>
+      b.date.localeCompare(a.date) || b.updatedAt.localeCompare(a.updatedAt)
+  );
+}
+
 export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
   profile,
   measurements,
@@ -146,9 +176,22 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
   const [dragOverAngle, setDragOverAngle] = useState<PhotoAngle | null>(null);
   const [justSavedDate, setJustSavedDate] = useState(false);
 
-  // AI Body Circumference Analysis state
+  // Cross-device cloud sync state (phone <-> computer)
+  const [authUid, setAuthUid] = useState<string | null>(
+    () => auth.currentUser?.uid ?? null
+  );
+  const [cloudSyncState, setCloudSyncState] = useState<
+    "idle" | "syncing" | "synced" | "local"
+  >("idle");
+
+  // AI Body Circumference Analysis & Photo Trace Overlay state
   const [isAnalyzingAi, setIsAnalyzingAi] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [showTraces, setShowTraces] = useState(true);
+  const [highlightedKey, setHighlightedKey] = useState<CircumferenceKey | null>(
+    null
+  );
+  const [isDownloadingPng, setIsDownloadingPng] = useState(false);
 
   // Lightbox modal state
   const [lightboxAngle, setLightboxAngle] = useState<PhotoAngle | null>(null);
@@ -164,18 +207,31 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
     side: null,
     back: null,
   });
+  const localRecordsRef = useRef<WeeklyPhotoRecord[]>([]);
+  const migratedUidsRef = useRef<Set<string>>(new Set());
+  const metaSyncTimerRef = useRef<number | null>(null);
 
+  // Track signed-in user for cross-device Firestore photo sync
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setAuthUid(user?.uid ?? null);
+    });
+    return () => unsub();
+  }, []);
+
+  // Load initial local IndexedDB cache immediately
   useEffect(() => {
     let active = true;
     void loadWeeklyPhotoRecords().then((loaded) => {
       if (!active) return;
+      localRecordsRef.current = loaded;
       if (loaded.length === 0) {
         const initial = createWeekRecord(1, currentWeightKg);
         setRecords([initial]);
         setSelectedId(initial.id);
       } else {
         setRecords(loaded);
-        setSelectedId(loaded[0].id);
+        setSelectedId((prev) => prev || loaded[0].id);
       }
       setIsLoaded(true);
     });
@@ -185,12 +241,107 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Real-time Firestore cloud subscription + automatic migration of older local-only phone photos
+  useEffect(() => {
+    if (!authUid) {
+      setCloudSyncState("local");
+      return;
+    }
+
+    setCloudSyncState("syncing");
+    const unsub = subscribeCloudProgressPhotos(
+      authUid,
+      async (cloudRecords) => {
+        // Cache every cloud record into IndexedDB so it's fast offline too
+        for (const rec of cloudRecords) {
+          void saveWeeklyPhotoRecord(rec).catch(() => {});
+        }
+
+        // One-time migration: push any local-only records (that already have photos or AI data) to cloud
+        if (!migratedUidsRef.current.has(authUid)) {
+          migratedUidsRef.current.add(authUid);
+          const localList =
+            localRecordsRef.current.length > 0
+              ? localRecordsRef.current
+              : await loadWeeklyPhotoRecords();
+          const cloudIds = new Set(cloudRecords.map((c) => c.id));
+          const toMigrate = localList.filter(
+            (loc) =>
+              !cloudIds.has(loc.id) &&
+              (countPhotos(loc) > 0 || Boolean(loc.aiMeasurements))
+          );
+
+          if (toMigrate.length > 0) {
+            for (const loc of toMigrate) {
+              try {
+                const prepared: WeeklyPhotoRecord = {
+                  ...loc,
+                  photos: {
+                    ...(loc.photos.front
+                      ? { front: await shrinkDataUrlForCloud(loc.photos.front) }
+                      : {}),
+                    ...(loc.photos.side
+                      ? { side: await shrinkDataUrlForCloud(loc.photos.side) }
+                      : {}),
+                    ...(loc.photos.back
+                      ? { back: await shrinkDataUrlForCloud(loc.photos.back) }
+                      : {}),
+                  },
+                };
+                await upsertCloudProgressPhotoRecord(authUid, prepared);
+              } catch {
+                // Non-fatal: keep local copy
+              }
+            }
+          }
+        }
+
+        if (cloudRecords.length > 0) {
+          setRecords(cloudRecords);
+          setSelectedId((prev) =>
+            prev && cloudRecords.some((r) => r.id === prev)
+              ? prev
+              : cloudRecords[0].id
+          );
+        } else {
+          // No cloud records yet — preserve an active empty draft card so the user can upload immediately
+          setRecords((prev) => {
+            if (prev.length > 0) return prev;
+            const initial = createWeekRecord(1, currentWeightKg);
+            setSelectedId(initial.id);
+            return [initial];
+          });
+        }
+        setIsLoaded(true);
+        setCloudSyncState("synced");
+      },
+      () => {
+        setCloudSyncState("local");
+      }
+    );
+
+    return () => {
+      unsub();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authUid]);
+
+  // Cleanup debounce timer on unmount
+  useEffect(() => {
+    return () => {
+      if (metaSyncTimerRef.current) {
+        window.clearTimeout(metaSyncTimerRef.current);
+      }
+    };
+  }, []);
+
   const activeRecord = useMemo(() => {
     if (records.length === 0) return null;
     return records.find((r) => r.id === selectedId) || records[0];
   }, [records, selectedId]);
 
   const activePhotoCount = countPhotos(activeRecord);
+  const activeOverlayCount = countOverlays(activeRecord?.aiMeasurements);
 
   // Find the best previous baseline measurement (earlier photo record with AI measurements or earlier body measurement)
   const previousBaseline = useMemo(() => {
@@ -276,24 +427,55 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [lightboxAngle]);
 
-  const persistUpdatedRecord = async (updated: WeeklyPhotoRecord) => {
+  const syncRecordToCloud = async (record: WeeklyPhotoRecord) => {
+    if (!authUid) return;
+    setCloudSyncState("syncing");
+    try {
+      await upsertCloudProgressPhotoRecord(authUid, record);
+      setCloudSyncState("synced");
+    } catch {
+      setCloudSyncState("local");
+    }
+  };
+
+  const persistUpdatedRecord = async (
+    updated: WeeklyPhotoRecord,
+    options?: { debounceCloud?: boolean }
+  ) => {
     setRecords((prev) => {
       const exists = prev.some((r) => r.id === updated.id);
       const next = exists
         ? prev.map((r) => (r.id === updated.id ? updated : r))
         : [updated, ...prev];
-      return [...next].sort(
-        (a, b) =>
-          b.date.localeCompare(a.date) || b.updatedAt.localeCompare(a.updatedAt)
-      );
+      const sorted = sortRecordsByDateDesc(next);
+      localRecordsRef.current = sorted;
+      return sorted;
     });
+
     try {
       await saveWeeklyPhotoRecord(updated);
     } catch {
       onToast(
-        "Não foi possível salvar no armazenamento do navegador. Tente reduzir o número de fotos.",
+        "Não foi possível salvar no cache local do navegador.",
         "warning"
       );
+    }
+
+    if (authUid) {
+      if (options?.debounceCloud) {
+        if (metaSyncTimerRef.current) {
+          window.clearTimeout(metaSyncTimerRef.current);
+        }
+        metaSyncTimerRef.current = window.setTimeout(() => {
+          void syncRecordToCloud(updated);
+        }, 550);
+      } else {
+        if (metaSyncTimerRef.current) {
+          window.clearTimeout(metaSyncTimerRef.current);
+          metaSyncTimerRef.current = null;
+        }
+        await syncRecordToCloud(updated);
+      }
     }
   };
 
@@ -304,6 +486,18 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
     try {
       const compressedDataUrl = await compressProgressPhoto(file);
       const stampDate = activeRecord.date || getTodayIso();
+
+      // Clear stale overlay traces only for the replaced angle so old lines don't sit on a new photo
+      const nextAi = activeRecord.aiMeasurements?.overlays
+        ? {
+            ...activeRecord.aiMeasurements,
+            overlays: {
+              ...activeRecord.aiMeasurements.overlays,
+              [angle]: undefined,
+            },
+          }
+        : activeRecord.aiMeasurements;
+
       const updated: WeeklyPhotoRecord = {
         ...activeRecord,
         date: stampDate,
@@ -315,20 +509,22 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
           ...(activeRecord.photoDates || {}),
           [angle]: stampDate,
         },
+        aiMeasurements: nextAi,
         updatedAt: new Date().toISOString(),
       };
       await persistUpdatedRecord(updated);
 
       const angleMeta = PHOTO_ANGLES.find((a) => a.key === angle);
       const totalNow = countPhotos(updated);
+      const syncHint = authUid ? " e sincronizada na nuvem (Celular e PC)" : "";
       onToast(
         totalNow === 3
           ? `Foto (${angleMeta?.label}) salva em ${formatDateBr(
               stampDate
-            )}! Agora você pode medir todas as circunferências com IA.`
-          : `Foto (${angleMeta?.label}) salva com data ${formatDateBr(
+            )}${syncHint}! Clique em "Medir e Traçar com IA" para ver as circunferências na foto.`
+          : `Foto (${angleMeta?.label}) salva em ${formatDateBr(
               stampDate
-            )}!`,
+            )}${syncHint}!`,
         "success"
       );
     } catch (err) {
@@ -351,10 +547,21 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
     delete nextPhotos[angle];
     const nextDates = { ...(activeRecord.photoDates || {}) };
     delete nextDates[angle];
+    const nextAi = activeRecord.aiMeasurements?.overlays
+      ? {
+          ...activeRecord.aiMeasurements,
+          overlays: {
+            ...activeRecord.aiMeasurements.overlays,
+            [angle]: undefined,
+          },
+        }
+      : activeRecord.aiMeasurements;
+
     const updated: WeeklyPhotoRecord = {
       ...activeRecord,
       photos: nextPhotos,
       photoDates: nextDates,
+      aiMeasurements: nextAi,
       updatedAt: new Date().toISOString(),
     };
     await persistUpdatedRecord(updated);
@@ -368,6 +575,7 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
     const fresh = createWeekRecord(nextNum, currentWeightKg);
     setSelectedId(fresh.id);
     setCompareMode(false);
+    setHighlightedKey(null);
     setAiError(null);
     await persistUpdatedRecord(fresh);
     onToast(
@@ -390,6 +598,14 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
       // Continue updating UI state cleanly
     }
 
+    if (authUid) {
+      try {
+        await deleteCloudProgressPhotoRecord(authUid, targetId);
+      } catch {
+        // Record might not have existed in cloud yet
+      }
+    }
+
     if (remaining.length === 0) {
       const resetRecord = createWeekRecord(1, currentWeightKg);
       setRecords([resetRecord]);
@@ -398,6 +614,7 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
       setRecords(remaining);
       setSelectedId(remaining[0].id);
     }
+    setHighlightedKey(null);
     setAiError(null);
     onToast(`Registro "${label}" removido.`, "info");
   };
@@ -423,7 +640,7 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
       photoDates: updatedPhotoDates,
       updatedAt: new Date().toISOString(),
     };
-    void persistUpdatedRecord(updated);
+    void persistUpdatedRecord(updated, { debounceCloud: true });
   };
 
   const handleConfirmSaveDateAndMeta = async () => {
@@ -442,7 +659,9 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
     await persistUpdatedRecord(updated);
     setJustSavedDate(true);
     onToast(
-      `Data (${formatDateBr(stamp)}) e dados de "${updated.weekLabel}" salvos na evolução!`,
+      `Data (${formatDateBr(stamp)}) e dados de "${updated.weekLabel}" salvos${
+        authUid ? " na nuvem (Celular e PC)" : ""
+      }!`,
       "success"
     );
     window.setTimeout(() => setJustSavedDate(false), 2200);
@@ -452,7 +671,7 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
     if (!activeRecord || isAnalyzingAi) return;
     if (activePhotoCount === 0) {
       onToast(
-        "Adicione pelo menos 1 foto (ideal: Frente, Lado e Costas) para a IA medir suas circunferências.",
+        "Adicione pelo menos 1 foto (ideal: Frente, Lado e Costas) para a IA medir e traçar suas circunferências.",
         "warning"
       );
       return;
@@ -460,6 +679,7 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
 
     setIsAnalyzingAi(true);
     setAiError(null);
+    setHighlightedKey(null);
 
     try {
       const response = await fetch("/api/ai/body-measurements", {
@@ -495,6 +715,8 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
         anglesAnalyzed: Array.isArray(data.anglesAnalyzed)
           ? data.anglesAnalyzed
           : (Object.keys(activeRecord.photos) as PhotoAngle[]),
+        bodyDetected:
+          typeof data.bodyDetected === "boolean" ? data.bodyDetected : true,
         neckCm: Number(data.neckCm) || 37,
         chestCm: Number(data.chestCm) || 98,
         waistCm: Number(data.waistCm) || 82,
@@ -509,12 +731,39 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
           typeof data.estimatedBodyFatPct === "number"
             ? data.estimatedBodyFatPct
             : undefined,
+        leanMassKg:
+          typeof data.leanMassKg === "number" ? data.leanMassKg : undefined,
+        fatMassKg:
+          typeof data.fatMassKg === "number" ? data.fatMassKg : undefined,
+        waistToHipRatio:
+          typeof data.waistToHipRatio === "number"
+            ? data.waistToHipRatio
+            : undefined,
+        waistToHeightRatio:
+          typeof data.waistToHeightRatio === "number"
+            ? data.waistToHeightRatio
+            : undefined,
+        waistToHeightStatus: data.waistToHeightStatus,
+        armSymmetryDiffCm:
+          typeof data.armSymmetryDiffCm === "number"
+            ? data.armSymmetryDiffCm
+            : undefined,
+        thighSymmetryDiffCm:
+          typeof data.thighSymmetryDiffCm === "number"
+            ? data.thighSymmetryDiffCm
+            : undefined,
         confidence: data.confidence || "media",
         visualSummary:
           data.visualSummary ||
           "Análise corporal estimada com base nas suas fotos e proporções.",
+        postureAnalysis: data.postureAnalysis,
+        strengths: Array.isArray(data.strengths) ? data.strengths : undefined,
+        priorityFocus: Array.isArray(data.priorityFocus)
+          ? data.priorityFocus
+          : undefined,
         evolutionNote: data.evolutionNote,
         photoTip: data.photoTip,
+        overlays: data.overlays,
       };
 
       const updated: WeeklyPhotoRecord = {
@@ -523,11 +772,20 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
         updatedAt: new Date().toISOString(),
       };
       await persistUpdatedRecord(updated);
+      setShowTraces(true);
+
+      const traceTotal = countOverlays(estimate);
       onToast(
-        `IA estimou todas as 10 circunferências para ${formatDateBr(
-          activeRecord.date
-        )}!`,
-        "success"
+        estimate.bodyDetected === false
+          ? "Análise concluída, mas não identificamos um corpo inteiro visível para desenhar os traços."
+          : traceTotal > 0
+          ? `IA traçou ${traceTotal} linhas de circunferência na foto e completou sua análise de ${formatDateBr(
+              activeRecord.date
+            )}!`
+          : `IA estimou todas as 10 circunferências e composição corporal para ${formatDateBr(
+              activeRecord.date
+            )}!`,
+        estimate.bodyDetected === false ? "info" : "success"
       );
     } catch (err) {
       const msg =
@@ -580,16 +838,56 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
     );
   };
 
+  const handleDownloadLightboxPng = async () => {
+    if (!lightboxAngle || !activeRecord?.photos[lightboxAngle] || isDownloadingPng) {
+      return;
+    }
+    setIsDownloadingPng(true);
+    try {
+      const angleLabel =
+        PHOTO_ANGLES.find((a) => a.key === lightboxAngle)?.label || "Foto";
+      const traces = showTraces
+        ? activeRecord.aiMeasurements?.overlays?.[lightboxAngle] || []
+        : [];
+      await downloadAnnotatedPhotoPng({
+        src: activeRecord.photos[lightboxAngle]!,
+        traces,
+        angleLabel,
+        weekLabel: activeRecord.weekLabel,
+        dateLabel: formatDateBr(
+          activeRecord.photoDates?.[lightboxAngle] || activeRecord.date
+        ),
+        weightLabel: activeRecord.weightKg
+          ? `${activeRecord.weightKg.toFixed(1)} kg`
+          : undefined,
+      });
+      onToast("Foto com traços de circunferência baixada em PNG!", "success");
+    } catch {
+      onToast("Não foi possível exportar a imagem agora.", "warning");
+    } finally {
+      setIsDownloadingPng(false);
+    }
+  };
+
   const compareBefore = records.find((r) => r.id === compareBeforeId) || null;
   const compareAfter = records.find((r) => r.id === compareAfterId) || null;
   const compareWeightDelta =
     compareBefore?.weightKg && compareAfter?.weightKg
       ? Number((compareAfter.weightKg - compareBefore.weightKg).toFixed(1))
       : null;
+  const compareHasOverlays =
+    Boolean(compareBefore?.aiMeasurements?.overlays?.[compareAngle]?.length) ||
+    Boolean(compareAfter?.aiMeasurements?.overlays?.[compareAngle]?.length);
+
+  const highlightedFieldMeta = highlightedKey
+    ? CIRCUMFERENCE_FIELDS.find((f) => f.key === highlightedKey)
+    : null;
+
+  const est = activeRecord?.aiMeasurements;
 
   return (
     <section
-      aria-label="Fotos da evolução semanal: Frente, Lado e Costas com medição corporal por IA"
+      aria-label="Fotos da evolução semanal: Frente, Lado e Costas com traços de circunferência e análise corporal por IA"
       className="rounded-2xl bg-white dark:bg-[#151518] border border-[#E2E8F0] dark:border-[#26262B] shadow-sm dark:shadow-none overflow-hidden"
     >
       {/* Card Header */}
@@ -597,7 +895,7 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#475569] dark:text-[#A1A1AA]">
             <span className="font-semibold text-[#FF6B00]">
-              Evolução Visual + Antropometria IA
+              Evolução Visual + Traços IA
             </span>
             <span aria-hidden="true">·</span>
             <span className="font-mono tabular-nums">
@@ -615,13 +913,26 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
             <span className="font-mono tabular-nums">
               {records.length} {records.length === 1 ? "semana" : "semanas"}
             </span>
+            {authUid && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-semibold">
+                  <Cloud className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {cloudSyncState === "syncing"
+                      ? "Sincronizando..."
+                      : "Nuvem (Celular e PC)"}
+                  </span>
+                </span>
+              </>
+            )}
           </div>
 
           <h2 className="mt-1 text-lg sm:text-xl font-extrabold text-[#0F172A] dark:text-white tracking-tight">
             Fotos da Evolução (Frente · Lado · Costas)
           </h2>
           <p className="mt-0.5 text-xs sm:text-sm text-[#475569] dark:text-[#A1A1AA]">
-            Salve a data de cada registro fotográfico e use a IA para medir circunferências de barriga, cintura, peito, quadril, braços e pernas.
+            Suas fotos sincronizam entre celular e computador. Use a IA para desenhar os traços de circunferência na imagem e gerar a análise corporal completa.
           </p>
         </div>
 
@@ -629,7 +940,10 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
           {records.length >= 2 && (
             <button
               type="button"
-              onClick={() => setCompareMode((prev) => !prev)}
+              onClick={() => {
+                setCompareMode((prev) => !prev);
+                setHighlightedKey(null);
+              }}
               className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold border flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 compareMode
                   ? "bg-[#0F172A] dark:bg-white text-white dark:text-[#0F172A] border-[#0F172A] dark:border-white"
@@ -666,6 +980,7 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                   type="button"
                   onClick={() => {
                     setSelectedId(rec.id);
+                    setHighlightedKey(null);
                     setAiError(null);
                   }}
                   className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 border transition-colors whitespace-nowrap cursor-pointer ${
@@ -785,26 +1100,49 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
             </div>
           </div>
 
-          {compareWeightDelta !== null && (
-            <div className="text-xs text-[#475569] dark:text-[#A1A1AA] font-mono tabular-nums flex flex-wrap items-center gap-2">
-              <span>
-                Evolução de {formatDateBr(compareBefore.date)} para{" "}
-                {formatDateBr(compareAfter.date)}:
-              </span>
-              <strong
-                className={
-                  compareWeightDelta <= 0
-                    ? "text-emerald-600 dark:text-emerald-400"
-                    : "text-[#FF6B00]"
-                }
-              >
-                {compareWeightDelta > 0 ? "+" : ""}
-                {compareWeightDelta.toFixed(1)} kg
-              </strong>
-            </div>
-          )}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {compareWeightDelta !== null ? (
+              <div className="text-xs text-[#475569] dark:text-[#A1A1AA] font-mono tabular-nums flex flex-wrap items-center gap-2">
+                <span>
+                  Evolução de {formatDateBr(compareBefore.date)} para{" "}
+                  {formatDateBr(compareAfter.date)}:
+                </span>
+                <strong
+                  className={
+                    compareWeightDelta <= 0
+                      ? "text-emerald-600 dark:text-emerald-400"
+                      : "text-[#FF6B00]"
+                  }
+                >
+                  {compareWeightDelta > 0 ? "+" : ""}
+                  {compareWeightDelta.toFixed(1)} kg
+                </strong>
+              </div>
+            ) : (
+              <div />
+            )}
 
-          {/* Side-by-side comparison frames */}
+            {compareHasOverlays && (
+              <button
+                type="button"
+                onClick={() => setShowTraces((prev) => !prev)}
+                className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-bold border flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  showTraces
+                    ? "bg-[#FF6B00]/12 border-[#FF6B00]/50 text-[#FF6B00]"
+                    : "bg-[#F8FAFC] dark:bg-[#0B0B0D] border-[#E2E8F0] dark:border-[#26262B] text-[#475569] dark:text-[#A1A1AA]"
+                }`}
+              >
+                {showTraces ? (
+                  <Eye className="w-3.5 h-3.5" />
+                ) : (
+                  <EyeOff className="w-3.5 h-3.5" />
+                )}
+                <span>Traços na foto: {showTraces ? "ON" : "OFF"}</span>
+              </button>
+            )}
+          </div>
+
+          {/* Side-by-side comparison frames with synchronized circumference traces */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {[
               { tag: "Antes", rec: compareBefore },
@@ -813,12 +1151,13 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
               const imgSrc = rec.photos[compareAngle];
               const angleLabel =
                 PHOTO_ANGLES.find((a) => a.key === compareAngle)?.label || "";
+              const traces = rec.aiMeasurements?.overlays?.[compareAngle] || [];
               return (
                 <div
                   key={`${tag}_${rec.id}`}
-                  className="rounded-xl overflow-hidden border border-[#E2E8F0] dark:border-[#26262B] bg-[#F8FAFC] dark:bg-[#0B0B0D]"
+                  className="rounded-xl overflow-hidden border border-[#E2E8F0] dark:border-[#26262B] bg-[#0B0B0D]"
                 >
-                  <div className="px-4 py-2.5 border-b border-[#E2E8F0] dark:border-[#26262B] flex items-center justify-between text-xs">
+                  <div className="px-4 py-2.5 border-b border-[#E2E8F0] dark:border-[#26262B] bg-white dark:bg-[#151518] flex items-center justify-between text-xs">
                     <span className="font-bold text-[#0F172A] dark:text-white">
                       {tag} · {rec.weekLabel}
                     </span>
@@ -827,18 +1166,25 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                       {rec.weightKg ? ` · ${rec.weightKg.toFixed(1)} kg` : ""}
                     </span>
                   </div>
-                  <div className="aspect-[3/4] max-h-[460px] w-full flex items-center justify-center bg-[#0B0B0D]/5 dark:bg-[#0B0B0D]">
+                  <div className="aspect-[3/4] max-h-[460px] w-full flex items-center justify-center bg-[#0B0B0D]">
                     {imgSrc ? (
-                      <img
+                      <AnnotatedProgressPhoto
                         src={imgSrc}
                         alt={`${tag} - ${angleLabel} (${rec.weekLabel} - ${formatDateBr(
                           rec.date
                         )})`}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
+                        traces={traces}
+                        showTraces={showTraces}
+                        highlightedKey={highlightedKey}
+                        onSelectTrace={(key) =>
+                          setHighlightedKey((prev) =>
+                            prev === key ? null : key
+                          )
+                        }
+                        compact
                       />
                     ) : (
-                      <p className="text-xs text-[#64748B] dark:text-[#A1A1AA] px-4 text-center">
+                      <p className="text-xs text-[#A1A1AA] px-4 text-center">
                         Sem foto de <strong>{angleLabel}</strong> cadastrada em{" "}
                         {formatDateBr(rec.date)}.
                       </p>
@@ -855,10 +1201,13 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
               <div className="px-4 py-3 bg-[#F8FAFC] dark:bg-[#111114] border-b border-[#E2E8F0] dark:border-[#26262B] flex items-center justify-between gap-2">
                 <span className="text-xs font-bold text-[#0F172A] dark:text-white flex items-center gap-1.5">
                   <Ruler className="w-3.5 h-3.5 text-[#FF6B00]" />
-                  <span>Evolução das Circunferências por IA</span>
+                  <span>
+                    Evolução das Circunferências por IA (clique para destacar o traço)
+                  </span>
                 </span>
                 <span className="font-mono text-[11px] tabular-nums text-[#64748B] dark:text-[#A1A1AA]">
-                  {formatDateBr(compareBefore.date)} → {formatDateBr(compareAfter.date)}
+                  {formatDateBr(compareBefore.date)} →{" "}
+                  {formatDateBr(compareAfter.date)}
                 </span>
               </div>
               <div className="overflow-x-auto">
@@ -885,10 +1234,33 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                       const isPositiveChange = field.preferLower
                         ? delta < 0
                         : delta > 0;
+                      const isSelected = highlightedKey === field.key;
+                      const color = getCircumferenceColor(field.key);
                       return (
-                        <tr key={field.key}>
+                        <tr
+                          key={field.key}
+                          onMouseEnter={() => setHighlightedKey(field.key)}
+                          onMouseLeave={() => setHighlightedKey(null)}
+                          onClick={() =>
+                            setHighlightedKey((prev) =>
+                              prev === field.key ? null : field.key
+                            )
+                          }
+                          className={`cursor-pointer transition-colors ${
+                            isSelected
+                              ? "bg-[#FF6B00]/10 dark:bg-[#FF6B00]/15"
+                              : "hover:bg-[#F8FAFC] dark:hover:bg-[#1C1C21]"
+                          }`}
+                        >
                           <td className="py-2 px-4 font-medium text-[#0F172A] dark:text-white">
-                            {field.label}
+                            <span className="inline-flex items-center gap-2">
+                              <span
+                                aria-hidden="true"
+                                className="w-2 h-2 rounded-full shrink-0"
+                                style={{ backgroundColor: color }}
+                              />
+                              <span>{field.label}</span>
+                            </span>
                           </td>
                           <td className="py-2 px-4 text-right font-mono tabular-nums text-[#475569] dark:text-[#A1A1AA]">
                             {beforeVal.toFixed(1)} cm
@@ -905,7 +1277,10 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                                 : "text-[#FF6B00]"
                             }`}
                           >
-                            {delta > 0 ? `+${delta.toFixed(1)}` : delta.toFixed(1)} cm
+                            {delta > 0
+                              ? `+${delta.toFixed(1)}`
+                              : delta.toFixed(1)}{" "}
+                            cm
                           </td>
                         </tr>
                       );
@@ -1025,6 +1400,57 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
             </div>
           </div>
 
+          {/* Trace Overlay Controls Bar (visible when AI traces exist on current photos) */}
+          {activeOverlayCount > 0 && (
+            <div className="px-3.5 py-2.5 rounded-xl bg-[#F8FAFC] dark:bg-[#111114] border border-[#E2E8F0] dark:border-[#26262B] flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-[#475569] dark:text-[#A1A1AA]">
+                {TRACE_LEGEND.map((item) => (
+                  <span key={item.label} className="inline-flex items-center gap-1.5 font-medium">
+                    <span
+                      aria-hidden="true"
+                      className="w-3 h-1 rounded-full shrink-0"
+                      style={{ backgroundColor: item.color }}
+                    />
+                    <span>{item.label}</span>
+                  </span>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {highlightedFieldMeta && est && (
+                  <button
+                    type="button"
+                    onClick={() => setHighlightedKey(null)}
+                    className="min-h-[30px] px-2.5 py-1 rounded-lg bg-[#FF6B00]/12 border border-[#FF6B00]/40 text-[#FF6B00] text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <span>
+                      {highlightedFieldMeta.shortLabel}:{" "}
+                      {est[highlightedFieldMeta.key].toFixed(1)} cm
+                    </span>
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setShowTraces((prev) => !prev)}
+                  className={`min-h-[32px] px-3 py-1 rounded-lg text-xs font-bold border inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                    showTraces
+                      ? "bg-[#0F172A] dark:bg-white text-white dark:text-[#0F172A] border-[#0F172A] dark:border-white"
+                      : "bg-white dark:bg-[#151518] text-[#475569] dark:text-[#A1A1AA] border-[#E2E8F0] dark:border-[#26262B]"
+                  }`}
+                >
+                  {showTraces ? (
+                    <Eye className="w-3.5 h-3.5" />
+                  ) : (
+                    <EyeOff className="w-3.5 h-3.5" />
+                  )}
+                  <span>Traços na foto: {showTraces ? "ON" : "OFF"}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* 3-Slot Grid: Frente | Lado | Costas */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             {PHOTO_ANGLES.map((slot, index) => {
@@ -1033,6 +1459,7 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                 activeRecord.photoDates?.[slot.key] || activeRecord.date;
               const isUploading = uploadingAngle === slot.key;
               const isDragOver = dragOverAngle === slot.key;
+              const slotTraces = est?.overlays?.[slot.key] || [];
 
               return (
                 <div
@@ -1067,7 +1494,7 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                     className="sr-only"
                   />
 
-                  {/* Slot Header with Date */}
+                  {/* Slot Header with Date & Trace Count */}
                   <div className="px-3.5 py-2.5 border-b border-[#E2E8F0] dark:border-[#26262B] flex items-center justify-between gap-2 bg-white dark:bg-[#151518]">
                     <div className="flex items-center gap-2 min-w-0">
                       <span className="font-mono text-[11px] font-bold tabular-nums text-[#FF6B00]">
@@ -1076,82 +1503,44 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                       <span className="text-sm font-bold text-[#0F172A] dark:text-white truncate">
                         {slot.label}
                       </span>
+                      {slotTraces.length > 0 && showTraces && (
+                        <span className="font-mono text-[10px] font-semibold tabular-nums text-[#FF6B00]">
+                          · {slotTraces.length} traços
+                        </span>
+                      )}
                     </div>
 
                     {photoSrc ? (
-                      <span className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+                      <span className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold tabular-nums text-emerald-600 dark:text-emerald-400 shrink-0">
                         <CheckCircle2 className="w-3.5 h-3.5" />
                         <span>{formatDateBr(photoDate)}</span>
                       </span>
                     ) : (
-                      <span className="font-mono text-[11px] tabular-nums text-[#64748B] dark:text-[#A1A1AA]">
+                      <span className="font-mono text-[11px] tabular-nums text-[#64748B] dark:text-[#A1A1AA] shrink-0">
                         {formatShortDateBr(activeRecord.date)}
                       </span>
                     )}
                   </div>
 
-                  {/* Portrait Photo Frame (3:4) */}
-                  <div className="relative aspect-[3/4] w-full overflow-hidden group">
+                  {/* Portrait Photo Frame (3:4) with Pixel-Aligned Circumference Traces */}
+                  <div className="relative aspect-[3/4] w-full overflow-hidden">
                     {photoSrc ? (
-                      <>
-                        <img
-                          src={photoSrc}
-                          alt={`Foto ${slot.label} - ${activeRecord.weekLabel} (${formatDateBr(
-                            photoDate
-                          )})`}
-                          referrerPolicy="no-referrer"
-                          onClick={() => setLightboxAngle(slot.key)}
-                          className="w-full h-full object-cover cursor-pointer transition-transform duration-300 group-hover:scale-[1.02]"
-                        />
-
-                        {/* Bottom Scrim & Action Controls */}
-                        <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-black/85 via-black/45 to-transparent space-y-2">
-                          <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-white/90">
-                            <span>{formatDateBr(photoDate)}</span>
-                            {activeRecord.weightKg && (
-                              <span>{activeRecord.weightKg.toFixed(1)} kg</span>
-                            )}
-                          </div>
-
-                          <div className="flex items-center justify-between gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setLightboxAngle(slot.key)}
-                              className="min-h-[34px] px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 backdrop-blur-sm text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-                            >
-                              <Expand className="w-3.5 h-3.5" />
-                              <span>Ampliar</span>
-                            </button>
-
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  fileInputRefs.current[slot.key]?.click()
-                                }
-                                title={`Trocar foto de ${slot.label}`}
-                                aria-label={`Trocar foto de ${slot.label}`}
-                                className="min-h-[34px] px-2.5 py-1 rounded-lg bg-[#FF6B00] hover:bg-[#F97316] text-white text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
-                              >
-                                <RefreshCw className="w-3.5 h-3.5" />
-                                <span>Trocar</span>
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void handleRemoveAnglePhoto(slot.key)
-                                }
-                                title={`Remover foto de ${slot.label}`}
-                                aria-label={`Remover foto de ${slot.label}`}
-                                className="min-h-[34px] min-w-[34px] rounded-lg bg-black/55 hover:bg-red-600 text-white inline-flex items-center justify-center transition-colors cursor-pointer"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                      </>
+                      <AnnotatedProgressPhoto
+                        src={photoSrc}
+                        alt={`Foto ${slot.label} - ${activeRecord.weekLabel} (${formatDateBr(
+                          photoDate
+                        )})`}
+                        traces={slotTraces}
+                        showTraces={showTraces}
+                        highlightedKey={highlightedKey}
+                        onSelectTrace={(key) =>
+                          setHighlightedKey((prev) =>
+                            prev === key ? null : key
+                          )
+                        }
+                        onImageClick={() => setLightboxAngle(slot.key)}
+                        compact
+                      />
                     ) : (
                       <button
                         type="button"
@@ -1185,17 +1574,56 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                       </button>
                     )}
                   </div>
+
+                  {/* Clean Action Footer Bar BELOW Photo (never covers calf/leg traces!) */}
+                  {photoSrc && (
+                    <div className="px-3 py-2 border-t border-[#E2E8F0] dark:border-[#26262B] bg-white dark:bg-[#151518] flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setLightboxAngle(slot.key)}
+                        className="min-h-[34px] px-2.5 py-1 rounded-lg bg-[#F8FAFC] dark:bg-[#0B0B0D] hover:border-[#FF6B00]/60 border border-[#E2E8F0] dark:border-[#26262B] text-[#0F172A] dark:text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <Expand className="w-3.5 h-3.5 text-[#FF6B00]" />
+                        <span>Ampliar</span>
+                      </button>
+
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => fileInputRefs.current[slot.key]?.click()}
+                          title={`Trocar foto de ${slot.label}`}
+                          aria-label={`Trocar foto de ${slot.label}`}
+                          className="min-h-[34px] px-2.5 py-1 rounded-lg bg-[#FF6B00] hover:bg-[#F97316] text-white text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>Trocar</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => void handleRemoveAnglePhoto(slot.key)}
+                          title={`Remover foto de ${slot.label}`}
+                          aria-label={`Remover foto de ${slot.label}`}
+                          className="min-h-[34px] min-w-[34px] rounded-lg bg-[#F8FAFC] dark:bg-[#0B0B0D] hover:bg-red-600 border border-[#E2E8F0] dark:border-[#26262B] hover:border-red-600 text-[#64748B] dark:text-[#A1A1AA] hover:text-white inline-flex items-center justify-center transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               );
             })}
           </div>
 
-          {/* AI Body Circumference Measurement Trigger Bar */}
+          {/* AI Body Circumference Measurement & Trace Trigger Bar */}
           <div className="pt-4 border-t border-[#E2E8F0] dark:border-[#26262B] flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div className="min-w-0 space-y-0.5">
               <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-[#0F172A] dark:text-white">
                 <ScanLine className="w-4 h-4 text-[#FF6B00] shrink-0" />
-                <span>Medição Corporal por IA (Barriga, Cintura, Pernas e Tudo)</span>
+                <span>
+                  Medição + Traços na Imagem + Análise Corporal Completa por IA
+                </span>
               </div>
               <p className="text-xs text-[#475569] dark:text-[#A1A1AA]">
                 Calibrada com sua altura (
@@ -1208,7 +1636,7 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                 </span>
                 )
                 {activePhotoCount < 3
-                  ? " · Dica: envie as 3 fotos (Frente, Lado e Costas) para maior precisão."
+                  ? " · Dica: envie Frente, Lado e Costas para traços e análise postural completos."
                   : " · Todas as 3 fotos prontas para leitura completa!"}
               </p>
             </div>
@@ -1223,15 +1651,15 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                 {isAnalyzingAi ? (
                   <>
                     <RefreshCw className="w-4 h-4 animate-spin" />
-                    <span>Medindo corpo com IA...</span>
+                    <span>Traçando e analisando corpo...</span>
                   </>
                 ) : (
                   <>
                     <Sparkles className="w-4 h-4 text-[#FF6B00] dark:text-white" />
                     <span>
-                      {activeRecord.aiMeasurements
-                        ? "Recalcular Medidas com IA"
-                        : "Medir Circunferências com IA"}
+                      {est
+                        ? "Recalcular Traços e Análise IA"
+                        : "Medir e Traçar Circunferências com IA"}
                     </span>
                   </>
                 )}
@@ -1256,14 +1684,27 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
             </div>
           )}
 
-          {/* AI Body Circumference Results Panel */}
-          {activeRecord.aiMeasurements && (
-            <div className="pt-4 border-t border-[#E2E8F0] dark:border-[#26262B] space-y-4">
+          {/* Upgraded AI Body Circumference & Complete Analysis Results Panel */}
+          {est && (
+            <div className="pt-5 border-t border-[#E2E8F0] dark:border-[#26262B] space-y-5">
+              {/* Friendly notice if uploaded photo didn't clearly show a human body */}
+              {est.bodyDetected === false && (
+                <div className="rounded-xl bg-amber-50/80 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/60 px-4 py-3 flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                  <p>
+                    <strong>Corpo inteiro não identificado com clareza na imagem:</strong>{" "}
+                    os traços de circunferência sobre a foto foram ocultados para evitar marcações imprecisas. Envie uma foto de corpo inteiro bem iluminada (Frente, Lado ou Costas) e clique em{" "}
+                    <strong>Recalcular Traços e Análise IA</strong>.
+                  </p>
+                </div>
+              )}
+
+              {/* Results Header + Save to Evolution CTA */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#475569] dark:text-[#A1A1AA]">
                     <span className="font-semibold text-[#FF6B00]">
-                      Estimativa Antropométrica IA
+                      Relatório Antropométrico & Postural IA
                     </span>
                     <span aria-hidden="true">·</span>
                     <span className="font-mono tabular-nums">
@@ -1273,42 +1714,30 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                     <span>
                       Precisão visual:{" "}
                       <strong className="capitalize text-[#0F172A] dark:text-white">
-                        {activeRecord.aiMeasurements.confidence}
+                        {est.confidence}
                       </strong>
                     </span>
-                    {typeof activeRecord.aiMeasurements.estimatedBodyFatPct ===
-                      "number" && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span className="font-mono tabular-nums">
-                          Gordura est.:{" "}
-                          <strong className="text-[#0F172A] dark:text-white">
-                            {activeRecord.aiMeasurements.estimatedBodyFatPct.toFixed(
-                              1
-                            )}
-                            %
-                          </strong>
-                        </span>
-                      </>
-                    )}
                   </div>
                   <h3 className="mt-1 text-base font-extrabold text-[#0F172A] dark:text-white">
-                    Circunferências Corporais Estimadas (10 Pontos)
+                    Circunferências Corporais (10 Pontos)
                   </h3>
+                  {activeOverlayCount > 0 && (
+                    <p className="text-[11px] text-[#64748B] dark:text-[#A1A1AA]">
+                      Passe o mouse ou toque em qualquer medida abaixo para destacar o traço correspondente nas fotos acima.
+                    </p>
+                  )}
                 </div>
 
                 <button
                   type="button"
                   onClick={() => void handleSaveAiMeasurementsToEvolution()}
                   className={`min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    activeRecord.aiMeasurements.savedToEvolutionDate ===
-                    activeRecord.date
+                    est.savedToEvolutionDate === activeRecord.date
                       ? "bg-emerald-600 hover:bg-emerald-500 text-white"
                       : "bg-[#FF6B00] hover:bg-[#F97316] text-white shadow-sm shadow-[#FF6B00]/20"
                   }`}
                 >
-                  {activeRecord.aiMeasurements.savedToEvolutionDate ===
-                  activeRecord.date ? (
+                  {est.savedToEvolutionDate === activeRecord.date ? (
                     <>
                       <CheckCircle2 className="w-4 h-4" />
                       <span>
@@ -1327,10 +1756,106 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                 </button>
               </div>
 
-              {/* 10-Point Circumferences Grid (clean hairline separators, tabular-nums) */}
+              {/* Body Composition, Health Ratios & Bilateral Symmetry Strip */}
+              {(typeof est.estimatedBodyFatPct === "number" ||
+                typeof est.leanMassKg === "number" ||
+                typeof est.waistToHeightRatio === "number") && (
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-px rounded-xl overflow-hidden bg-[#E2E8F0] dark:bg-[#26262B] border border-[#E2E8F0] dark:border-[#26262B]">
+                  {typeof est.estimatedBodyFatPct === "number" && (
+                    <div className="bg-white dark:bg-[#111114] px-3.5 py-3">
+                      <span className="text-[11px] text-[#64748B] dark:text-[#A1A1AA] block">
+                        Gordura Corporal
+                      </span>
+                      <span className="mt-0.5 font-mono text-base font-bold tabular-nums text-[#FF6B00] block">
+                        {est.estimatedBodyFatPct.toFixed(1)}%
+                      </span>
+                    </div>
+                  )}
+
+                  {typeof est.leanMassKg === "number" && (
+                    <div className="bg-white dark:bg-[#111114] px-3.5 py-3">
+                      <span className="text-[11px] text-[#64748B] dark:text-[#A1A1AA] block">
+                        Massa Magra est.
+                      </span>
+                      <span className="mt-0.5 font-mono text-base font-bold tabular-nums text-[#0F172A] dark:text-white block">
+                        {est.leanMassKg.toFixed(1)}{" "}
+                        <span className="text-[11px] font-normal text-[#64748B] dark:text-[#A1A1AA]">
+                          kg
+                        </span>
+                      </span>
+                    </div>
+                  )}
+
+                  {typeof est.fatMassKg === "number" && (
+                    <div className="bg-white dark:bg-[#111114] px-3.5 py-3">
+                      <span className="text-[11px] text-[#64748B] dark:text-[#A1A1AA] block">
+                        Massa Gorda est.
+                      </span>
+                      <span className="mt-0.5 font-mono text-base font-bold tabular-nums text-[#0F172A] dark:text-white block">
+                        {est.fatMassKg.toFixed(1)}{" "}
+                        <span className="text-[11px] font-normal text-[#64748B] dark:text-[#A1A1AA]">
+                          kg
+                        </span>
+                      </span>
+                    </div>
+                  )}
+
+                  {typeof est.waistToHipRatio === "number" && (
+                    <div className="bg-white dark:bg-[#111114] px-3.5 py-3">
+                      <span className="text-[11px] text-[#64748B] dark:text-[#A1A1AA] block">
+                        Cintura / Quadril
+                      </span>
+                      <span className="mt-0.5 font-mono text-base font-bold tabular-nums text-[#0F172A] dark:text-white block">
+                        {est.waistToHipRatio.toFixed(2)}
+                      </span>
+                    </div>
+                  )}
+
+                  {typeof est.waistToHeightRatio === "number" && (
+                    <div className="bg-white dark:bg-[#111114] px-3.5 py-3">
+                      <span className="text-[11px] text-[#64748B] dark:text-[#A1A1AA] block">
+                        Cintura / Altura
+                      </span>
+                      <div className="mt-0.5 flex items-baseline gap-1.5">
+                        <span className="font-mono text-base font-bold tabular-nums text-[#0F172A] dark:text-white">
+                          {est.waistToHeightRatio.toFixed(2)}
+                        </span>
+                        {est.waistToHeightStatus && (
+                          <span
+                            className={`text-[11px] font-bold ${
+                              est.waistToHeightStatus === "Excelente"
+                                ? "text-emerald-600 dark:text-emerald-400"
+                                : est.waistToHeightStatus === "Saudável"
+                                ? "text-sky-600 dark:text-sky-400"
+                                : "text-[#FF6B00]"
+                            }`}
+                          >
+                            {est.waistToHeightStatus}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {typeof est.armSymmetryDiffCm === "number" &&
+                    typeof est.thighSymmetryDiffCm === "number" && (
+                      <div className="bg-white dark:bg-[#111114] px-3.5 py-3">
+                        <span className="text-[11px] text-[#64748B] dark:text-[#A1A1AA] block">
+                          Simetria (Dir/Esq)
+                        </span>
+                        <span className="mt-0.5 font-mono text-xs font-bold tabular-nums text-[#0F172A] dark:text-white block leading-snug">
+                          Braços Δ{est.armSymmetryDiffCm.toFixed(1)} · Coxas Δ
+                          {est.thighSymmetryDiffCm.toFixed(1)}
+                        </span>
+                      </div>
+                    )}
+                </div>
+              )}
+
+              {/* Interactive 10-Point Circumferences Grid linked to photo traces */}
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-px rounded-xl overflow-hidden bg-[#E2E8F0] dark:bg-[#26262B] border border-[#E2E8F0] dark:border-[#26262B]">
                 {CIRCUMFERENCE_FIELDS.map((field) => {
-                  const val = activeRecord.aiMeasurements![field.key];
+                  const val = est[field.key];
                   const prevVal = previousBaseline
                     ? previousBaseline[field.key]
                     : undefined;
@@ -1344,12 +1869,41 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                         ? delta < 0
                         : delta > 0
                       : false;
+                  const color = getCircumferenceColor(field.key);
+                  const isHighlighted = highlightedKey === field.key;
 
                   return (
-                    <div
+                    <button
                       key={field.key}
-                      className="bg-[#F8FAFC] dark:bg-[#0B0B0D] px-3.5 py-3 flex flex-col justify-between gap-1"
+                      type="button"
+                      onMouseEnter={() => {
+                        if (activeOverlayCount > 0) setHighlightedKey(field.key);
+                      }}
+                      onMouseLeave={() => {
+                        if (activeOverlayCount > 0) setHighlightedKey(null);
+                      }}
+                      onClick={() => {
+                        if (activeOverlayCount > 0) {
+                          setShowTraces(true);
+                          setHighlightedKey((prev) =>
+                            prev === field.key ? null : field.key
+                          );
+                        }
+                      }}
+                      className={`text-left px-3.5 py-3 flex flex-col justify-between gap-1 transition-colors cursor-pointer relative ${
+                        isHighlighted
+                          ? "bg-[#FFF7ED] dark:bg-[#1E140D]"
+                          : "bg-[#F8FAFC] dark:bg-[#0B0B0D] hover:bg-white dark:hover:bg-[#151518]"
+                      }`}
                     >
+                      <span
+                        aria-hidden="true"
+                        className="absolute left-0 top-0 bottom-0 w-[3px]"
+                        style={{
+                          backgroundColor: color,
+                          opacity: isHighlighted ? 1 : 0.6,
+                        }}
+                      />
                       <span className="text-[11px] font-medium text-[#475569] dark:text-[#A1A1AA]">
                         {field.label}
                       </span>
@@ -1370,59 +1924,114 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                                 : "text-[#FF6B00]"
                             }`}
                           >
-                            {delta > 0 ? `+${delta.toFixed(1)}` : delta.toFixed(1)}
+                            {delta > 0
+                              ? `+${delta.toFixed(1)}`
+                              : delta.toFixed(1)}
                           </span>
                         )}
                       </div>
-                    </div>
+                    </button>
                   );
                 })}
               </div>
 
-              {/* AI Visual Summary & Evolution Note */}
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs text-[#334155] dark:text-[#D4D4D8] leading-relaxed">
+              {/* Upgraded 2x2 Editorial Analysis Grid: Visual, Posture, Strengths, Priority Focus */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-x-6 gap-y-5 pt-2 border-t border-[#E2E8F0] dark:border-[#26262B] text-xs text-[#334155] dark:text-[#D4D4D8] leading-relaxed">
                 <div className="space-y-1">
                   <p className="font-bold text-[#0F172A] dark:text-white">
-                    Leitura visual da IA
+                    Leitura visual e proporções
                   </p>
-                  <p>{activeRecord.aiMeasurements.visualSummary}</p>
+                  <p>{est.visualSummary}</p>
                 </div>
 
-                <div className="space-y-1">
-                  <p className="font-bold text-[#0F172A] dark:text-white">
-                    {previousBaseline
-                      ? `Comparação vs. ${previousBaseline.sourceLabel}`
-                      : "Acompanhamento de evolução"}
-                  </p>
-                  <p>
-                    {activeRecord.aiMeasurements.evolutionNote ||
-                      activeRecord.aiMeasurements.photoTip}
-                  </p>
-                </div>
+                {est.postureAnalysis && (
+                  <div className="space-y-1">
+                    <p className="font-bold text-[#0F172A] dark:text-white">
+                      Análise postural (ombros, coluna e quadril)
+                    </p>
+                    <p>{est.postureAnalysis}</p>
+                  </div>
+                )}
+
+                {est.strengths && est.strengths.length > 0 && (
+                  <div className="space-y-1.5">
+                    <p className="font-bold text-[#0F172A] dark:text-white">
+                      Pontos fortes identificados
+                    </p>
+                    <ul className="space-y-1">
+                      {est.strengths.map((item, idx) => (
+                        <li key={idx} className="flex items-start gap-2">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                          <span>{item}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {est.priorityFocus && est.priorityFocus.length > 0 && (
+                  <div className="space-y-1.5">
+                    <p className="font-bold text-[#0F172A] dark:text-white">
+                      Prioridades de foco para a próxima semana
+                    </p>
+                    <ul className="space-y-1">
+                      {est.priorityFocus.map((item, idx) => (
+                        <li key={idx} className="flex items-start gap-2">
+                          <Target className="w-3.5 h-3.5 text-[#FF6B00] shrink-0 mt-0.5" />
+                          <span>{item}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </div>
 
+              {/* Evolution Comparison + Photo Framing Tip */}
+              {(est.evolutionNote || est.photoTip) && (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-3 border-t border-[#E2E8F0] dark:border-[#26262B] text-xs text-[#475569] dark:text-[#A1A1AA] leading-relaxed">
+                  {est.evolutionNote && (
+                    <div>
+                      <span className="font-bold text-[#0F172A] dark:text-white">
+                        {previousBaseline
+                          ? `Evolução vs. ${previousBaseline.sourceLabel}: `
+                          : "Evolução: "}
+                      </span>
+                      <span>{est.evolutionNote}</span>
+                    </div>
+                  )}
+                  {est.photoTip && (
+                    <div>
+                      <span className="font-bold text-[#0F172A] dark:text-white">
+                        Dica para próxima foto:{" "}
+                      </span>
+                      <span>{est.photoTip}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <p className="text-[11px] text-[#64748B] dark:text-[#A1A1AA]">
-                Nota: as medidas por foto são estimativas antropométricas visuais calibradas pela sua altura e peso para acompanhar tendências semanais. Você pode ajustá-las com fita métrica na tabela de medidas abaixo sempre que desejar.
+                Nota: as medidas e traços sobre a foto são estimativas antropométricas visuais calibradas pela sua altura, peso e fórmula US Navy para acompanhar tendências semanais. Você pode ajustá-las com fita métrica na tabela de medidas abaixo sempre que desejar.
               </p>
             </div>
           )}
         </div>
       ) : null}
 
-      {/* Fullscreen Lightbox Modal */}
+      {/* Fullscreen Lightbox Modal with Full Trace Labels & PNG Export */}
       {lightboxAngle && activeRecord?.photos[lightboxAngle] && (
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="Visualizar foto da evolução semanal"
+          aria-label="Visualizar foto da evolução semanal com traços de circunferência"
           onClick={() => setLightboxAngle(null)}
           className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm p-4 sm:p-6 flex items-center justify-center"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-2xl rounded-2xl bg-[#151518] border border-[#26262B] overflow-hidden shadow-2xl"
+            className="w-full max-w-2xl rounded-2xl bg-[#151518] border border-[#26262B] overflow-hidden shadow-2xl flex flex-col max-h-[92vh]"
           >
-            <div className="px-4 py-3 border-b border-[#26262B] flex items-center justify-between gap-3">
+            <div className="px-4 py-3 border-b border-[#26262B] flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs text-[#D4D4D8]">
                 <strong className="text-white font-bold">
                   {activeRecord.weekLabel}
@@ -1443,22 +2052,58 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                 )}
               </div>
 
-              <button
-                type="button"
-                onClick={() => setLightboxAngle(null)}
-                aria-label="Fechar visualização"
-                className="min-h-[36px] min-w-[36px] rounded-lg bg-white/10 hover:bg-white/20 text-white inline-flex items-center justify-center transition-colors cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-2">
+                {(est?.overlays?.[lightboxAngle]?.length || 0) > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowTraces((prev) => !prev)}
+                    className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                      showTraces
+                        ? "bg-[#FF6B00] text-white"
+                        : "bg-white/10 text-[#D4D4D8] hover:bg-white/20"
+                    }`}
+                  >
+                    {showTraces ? (
+                      <Eye className="w-3.5 h-3.5" />
+                    ) : (
+                      <EyeOff className="w-3.5 h-3.5" />
+                    )}
+                    <span>Traços {showTraces ? "ON" : "OFF"}</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={isDownloadingPng}
+                  onClick={() => void handleDownloadLightboxPng()}
+                  className="min-h-[34px] px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+                >
+                  <Download className="w-3.5 h-3.5 text-[#FF6B00]" />
+                  <span>{isDownloadingPng ? "Gerando..." : "Baixar PNG"}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setLightboxAngle(null)}
+                  aria-label="Fechar visualização"
+                  className="min-h-[34px] min-w-[34px] rounded-lg bg-white/10 hover:bg-white/20 text-white inline-flex items-center justify-center transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
-            <div className="bg-black flex items-center justify-center max-h-[70vh] overflow-hidden">
-              <img
-                src={activeRecord.photos[lightboxAngle]}
+            <div className="bg-black flex-1 min-h-[320px] h-[68vh] max-h-[68vh] w-full overflow-hidden">
+              <AnnotatedProgressPhoto
+                src={activeRecord.photos[lightboxAngle]!}
                 alt={`Foto ampliada ${lightboxAngle}`}
-                referrerPolicy="no-referrer"
-                className="max-h-[70vh] w-auto object-contain"
+                traces={est?.overlays?.[lightboxAngle] || []}
+                showTraces={showTraces}
+                highlightedKey={highlightedKey}
+                onSelectTrace={(key) =>
+                  setHighlightedKey((prev) => (prev === key ? null : key))
+                }
+                compact={false}
               />
             </div>
 

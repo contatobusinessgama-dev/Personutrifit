@@ -265,6 +265,115 @@ service cloud.firestore {
         data.unlockedAt is timestamp;
     }
 
+    function isValidOptionalPhotoDataUrl(data, field) {
+      return !(field in data) || (
+        data[field] is string &&
+        data[field].size() >= 30 &&
+        data[field].size() <= 220000 &&
+        data[field].matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$')
+      );
+    }
+
+    function isValidOptionalDateField(data, field) {
+      return !(field in data) || isValidDateId(data[field]);
+    }
+
+    function isValidTraceList(list) {
+      return list is list &&
+        list.size() <= 12 &&
+        (list.size() == 0 || (list[0] is map && list[0].keys().hasOnly(['key', 'label', 'cm', 'x1', 'x2', 'y'])));
+    }
+
+    function isValidPhotoOverlays(overlays) {
+      return overlays is map &&
+        overlays.keys().hasOnly(['front', 'side', 'back']) &&
+        (!('front' in overlays) || isValidTraceList(overlays.front)) &&
+        (!('side' in overlays) || isValidTraceList(overlays.side)) &&
+        (!('back' in overlays) || isValidTraceList(overlays.back));
+    }
+
+    function isValidAiStringList(list) {
+      return list is list &&
+        list.size() <= 6 &&
+        (list.size() == 0 || (list[0] is string && list[0].size() >= 1 && list[0].size() <= 300));
+    }
+
+    function isValidAiBodyMeasurements(est) {
+      return est is map &&
+        est.keys().hasAll([
+          'analyzedAt', 'anglesAnalyzed',
+          'neckCm', 'chestCm', 'waistCm', 'abdomenCm', 'hipCm',
+          'armRightCm', 'armLeftCm', 'thighRightCm', 'thighLeftCm', 'calfCm',
+          'confidence', 'visualSummary'
+        ]) &&
+        est.keys().hasOnly([
+          'analyzedAt', 'anglesAnalyzed', 'bodyDetected',
+          'neckCm', 'chestCm', 'waistCm', 'abdomenCm', 'hipCm',
+          'armRightCm', 'armLeftCm', 'thighRightCm', 'thighLeftCm', 'calfCm',
+          'estimatedBodyFatPct', 'leanMassKg', 'fatMassKg',
+          'waistToHipRatio', 'waistToHeightRatio', 'waistToHeightStatus',
+          'armSymmetryDiffCm', 'thighSymmetryDiffCm',
+          'confidence', 'visualSummary', 'postureAnalysis',
+          'strengths', 'priorityFocus', 'evolutionNote', 'photoTip',
+          'overlays', 'savedToEvolutionDate'
+        ]) &&
+        est.analyzedAt is string && est.analyzedAt.size() >= 10 && est.analyzedAt.size() <= 40 &&
+        est.anglesAnalyzed is list && est.anglesAnalyzed.size() >= 1 && est.anglesAnalyzed.size() <= 3 &&
+        est.anglesAnalyzed[0] in ['front', 'side', 'back'] &&
+        (!('bodyDetected' in est) || est.bodyDetected is bool) &&
+        est.neckCm is number && est.neckCm >= 15 && est.neckCm <= 80 &&
+        est.chestCm is number && est.chestCm >= 45 && est.chestCm <= 220 &&
+        est.waistCm is number && est.waistCm >= 30 && est.waistCm <= 250 &&
+        est.abdomenCm is number && est.abdomenCm >= 30 && est.abdomenCm <= 250 &&
+        est.hipCm is number && est.hipCm >= 45 && est.hipCm <= 250 &&
+        est.armRightCm is number && est.armRightCm >= 10 && est.armRightCm <= 100 &&
+        est.armLeftCm is number && est.armLeftCm >= 10 && est.armLeftCm <= 100 &&
+        est.thighRightCm is number && est.thighRightCm >= 20 && est.thighRightCm <= 150 &&
+        est.thighLeftCm is number && est.thighLeftCm >= 20 && est.thighLeftCm <= 150 &&
+        est.calfCm is number && est.calfCm >= 15 && est.calfCm <= 90 &&
+        isValidOptionalCm(est, 'estimatedBodyFatPct', 3, 65) &&
+        isValidOptionalCm(est, 'leanMassKg', 15, 220) &&
+        isValidOptionalCm(est, 'fatMassKg', 1, 220) &&
+        isValidOptionalCm(est, 'waistToHipRatio', 0.3, 2.5) &&
+        isValidOptionalCm(est, 'waistToHeightRatio', 0.2, 1.5) &&
+        (!('waistToHeightStatus' in est) || est.waistToHeightStatus in ['Excelente', 'Saudável', 'Atenção']) &&
+        isValidOptionalCm(est, 'armSymmetryDiffCm', 0, 30) &&
+        isValidOptionalCm(est, 'thighSymmetryDiffCm', 0, 40) &&
+        est.confidence in ['alta', 'media', 'baixa'] &&
+        est.visualSummary is string && est.visualSummary.size() >= 1 && est.visualSummary.size() <= 2000 &&
+        (!('postureAnalysis' in est) || (est.postureAnalysis is string && est.postureAnalysis.size() <= 2000)) &&
+        (!('strengths' in est) || isValidAiStringList(est.strengths)) &&
+        (!('priorityFocus' in est) || isValidAiStringList(est.priorityFocus)) &&
+        (!('evolutionNote' in est) || (est.evolutionNote is string && est.evolutionNote.size() <= 2000)) &&
+        (!('photoTip' in est) || (est.photoTip is string && est.photoTip.size() <= 1000)) &&
+        (!('overlays' in est) || isValidPhotoOverlays(est.overlays)) &&
+        (!('savedToEvolutionDate' in est) || isValidDateId(est.savedToEvolutionDate));
+    }
+
+    function isValidProgressPhotoRecord(data) {
+      return data.keys().hasAll(['userId', 'weekLabel', 'photoDate', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'userId', 'weekLabel', 'photoDate', 'weightKg', 'note',
+          'photoFront', 'photoSide', 'photoBack',
+          'photoFrontDate', 'photoSideDate', 'photoBackDate',
+          'aiMeasurements', 'createdAt', 'updatedAt'
+        ]) &&
+        data.userId is string && isValidId(data.userId) && data.userId == request.auth.uid &&
+        data.weekLabel is string && data.weekLabel.size() >= 1 && data.weekLabel.size() <= 40 &&
+        isValidDateId(data.photoDate) &&
+        isValidOptionalCm(data, 'weightKg', 30, 300) &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 120)) &&
+        isValidOptionalPhotoDataUrl(data, 'photoFront') &&
+        isValidOptionalPhotoDataUrl(data, 'photoSide') &&
+        isValidOptionalPhotoDataUrl(data, 'photoBack') &&
+        isValidOptionalDateField(data, 'photoFrontDate') &&
+        isValidOptionalDateField(data, 'photoSideDate') &&
+        isValidOptionalDateField(data, 'photoBackDate') &&
+        (!('aiMeasurements' in data) || isValidAiBodyMeasurements(data.aiMeasurements)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // ==================== USER PROFILE & SUBCOLLECTIONS ====================
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
@@ -494,6 +603,35 @@ service cloud.firestore {
 
         allow update: if false;
         allow delete: if false;
+      }
+
+      // 9. Weekly Progress Photos (Cross-device cloud sync: phone <-> computer)
+      match /progressPhotos/{recordId} {
+        allow get: if isOwner(userId) && isValidId(recordId) && isAuthorizedUserProfile(userId);
+        allow list: if isOwner(userId) && existing().userId == request.auth.uid;
+
+        allow create: if isOwner(userId) &&
+          isValidId(recordId) &&
+          isValidProgressPhotoRecord(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isAuthorizedUserProfile(userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(recordId) &&
+          isValidProgressPhotoRecord(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'weekLabel', 'photoDate', 'weightKg', 'note',
+            'photoFront', 'photoSide', 'photoBack',
+            'photoFrontDate', 'photoSideDate', 'photoBackDate',
+            'aiMeasurements', 'updatedAt'
+          ]) &&
+          isAuthorizedUserProfile(userId);
+
+        allow delete: if isOwner(userId) && isValidId(recordId) && isAuthorizedUserProfile(userId);
       }
     }
   }
