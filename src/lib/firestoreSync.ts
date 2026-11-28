@@ -1475,17 +1475,30 @@ function sanitizeTraceListForCloud(
 ): CircumferenceTraceLine[] | undefined {
   if (!Array.isArray(list)) return undefined;
   const cleaned: CircumferenceTraceLine[] = [];
-  for (const item of list.slice(0, 12)) {
+  for (const item of list.slice(0, 14)) {
     if (!item || typeof item !== "object") continue;
     if (!VALID_TRACE_KEYS.has(item.key)) continue;
-    cleaned.push({
+    const entry: CircumferenceTraceLine = {
       key: item.key as CircumferenceKey,
       label: clampStr(String(item.label || item.key), 40, item.key),
       cm: clampNum(Number(item.cm || 0), 10, 250),
       x1: clampInt(Number(item.x1 || 0), 0, 1000),
       x2: clampInt(Number(item.x2 || 0), 0, 1000),
       y: clampInt(Number(item.y || 0), 0, 1000),
-    });
+    };
+    if (typeof item.id === "string" && item.id.trim()) {
+      entry.id = clampStr(item.id.trim(), 40, item.key);
+    }
+    if (typeof item.y1 === "number" && Number.isFinite(item.y1)) {
+      entry.y1 = clampInt(item.y1, 0, 1000);
+    }
+    if (typeof item.y2 === "number" && Number.isFinite(item.y2)) {
+      entry.y2 = clampInt(item.y2, 0, 1000);
+    }
+    if (item.manual === true) {
+      entry.manual = true;
+    }
+    cleaned.push(entry);
   }
   return cleaned;
 }

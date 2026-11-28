@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { EdgeDetectionConfig } from "../utils/bodyEdgeDetection";
 import {
-  DetectedHorizontalBody,
-  detectHorizontalBodyWithEdges,
-  EdgeDetectionConfig,
-} from "../utils/bodyEdgeDetection";
+  analyzeBodyWithHybridVision,
+  estimateCircumferenceCmFromSpan,
+  HybridBodyAnalysisResult,
+} from "../utils/mediapipeBodyVision";
 import {
   AiBodyMeasurementsEstimate,
   CircumferenceKey,
@@ -352,12 +353,35 @@ export function buildFallbackTracesForAngle(
 
   if (angle === "front") {
     return [
-      mk("neckCm", "Pescoço", est.neckCm, 0.34, 0.34, 215),
-      mk("chestCm", "Peito", est.chestCm, 1.0, 1.0, 315),
-      mk("waistCm", "Cintura", est.waistCm, 0.86, 0.86, 425),
-      mk("abdomenCm", "Barriga", est.abdomenCm, 0.92, 0.92, 485),
-      mk("hipCm", "Quadril", est.hipCm, 0.98, 0.98, 558),
       {
+        id: "armRightCm",
+        key: "armRightCm",
+        label: "Braço D",
+        cm: est.armRightCm,
+        x1: clamp(Math.round(cx - hw * 1.42), 24, 920),
+        y1: 278,
+        x2: clamp(Math.round(cx - hw * 1.06), 48, 950),
+        y2: 278,
+        y: 278,
+      },
+      {
+        id: "armLeftCm",
+        key: "armLeftCm",
+        label: "Braço E",
+        cm: est.armLeftCm,
+        x1: clamp(Math.round(cx + hw * 1.06), 50, 950),
+        y1: 278,
+        x2: clamp(Math.round(cx + hw * 1.42), 74, 976),
+        y2: 278,
+        y: 278,
+      },
+      { ...mk("neckCm", "Pescoço", est.neckCm, 0.34, 0.34, 215), id: "neckCm" },
+      { ...mk("chestCm", "Peito", est.chestCm, 1.0, 1.0, 315), id: "chestCm" },
+      { ...mk("waistCm", "Cintura", est.waistCm, 0.86, 0.86, 425), id: "waistCm" },
+      { ...mk("abdomenCm", "Abdômen", est.abdomenCm, 0.92, 0.92, 485), id: "abdomenCm" },
+      { ...mk("hipCm", "Quadril", est.hipCm, 0.98, 0.98, 558), id: "hipCm" },
+      {
+        id: "thighRightCm",
         key: "thighRightCm",
         label: "Coxa D",
         cm: est.thighRightCm,
@@ -366,6 +390,7 @@ export function buildFallbackTracesForAngle(
         y: 675,
       },
       {
+        id: "thighLeftCm",
         key: "thighLeftCm",
         label: "Coxa E",
         cm: est.thighLeftCm,
@@ -374,8 +399,18 @@ export function buildFallbackTracesForAngle(
         y: 675,
       },
       {
+        id: "calfRight",
         key: "calfCm",
-        label: "Panturrilha",
+        label: "Panturrilha D",
+        cm: est.calfCm,
+        x1: clamp(Math.round(cx - hw * 0.68), 30, 920),
+        x2: clamp(Math.round(cx - hw * 0.14), 50, 940),
+        y: 830,
+      },
+      {
+        id: "calfLeft",
+        key: "calfCm",
+        label: "Panturrilha E",
         cm: est.calfCm,
         x1: clamp(Math.round(cx + hw * 0.14), 50, 940),
         x2: clamp(Math.round(cx + hw * 0.68), 80, 970),
@@ -385,19 +420,20 @@ export function buildFallbackTracesForAngle(
   }
   if (angle === "side") {
     return [
-      mk("chestCm", "Peito", est.chestCm, 0.95, 0.85, 318),
-      mk("waistCm", "Cintura", est.waistCm, 0.9, 0.82, 428),
-      mk("abdomenCm", "Barriga", est.abdomenCm, 1.04, 0.82, 488),
-      mk("hipCm", "Quadril", est.hipCm, 0.85, 0.95, 560),
-      mk("thighRightCm", "Coxa", est.thighRightCm, 0.72, 0.72, 678),
-      mk("calfCm", "Panturrilha", est.calfCm, 0.48, 0.54, 832),
+      { ...mk("chestCm", "Peito", est.chestCm, 0.95, 0.85, 318), id: "chestCm" },
+      { ...mk("waistCm", "Cintura", est.waistCm, 0.9, 0.82, 428), id: "waistCm" },
+      { ...mk("abdomenCm", "Abdômen", est.abdomenCm, 1.04, 0.82, 488), id: "abdomenCm" },
+      { ...mk("hipCm", "Quadril", est.hipCm, 0.85, 0.95, 560), id: "hipCm" },
+      { ...mk("thighRightCm", "Coxa", est.thighRightCm, 0.72, 0.72, 678), id: "thighRightCm" },
+      { ...mk("calfCm", "Panturrilha", est.calfCm, 0.48, 0.54, 832), id: "calfSide" },
     ];
   }
   return [
-    mk("chestCm", "Dorsal", est.chestCm, 1.0, 1.0, 315),
-    mk("waistCm", "Cintura", est.waistCm, 0.86, 0.86, 430),
-    mk("hipCm", "Glúteos", est.hipCm, 0.98, 0.98, 558),
+    { ...mk("chestCm", "Dorsal", est.chestCm, 1.0, 1.0, 315), id: "chestCm" },
+    { ...mk("waistCm", "Cintura", est.waistCm, 0.86, 0.86, 430), id: "waistCm" },
+    { ...mk("hipCm", "Quadril", est.hipCm, 0.98, 0.98, 558), id: "hipCm" },
     {
+      id: "thighRightCm",
       key: "thighRightCm",
       label: "Coxa D",
       cm: est.thighRightCm,
@@ -406,6 +442,7 @@ export function buildFallbackTracesForAngle(
       y: 675,
     },
     {
+      id: "thighLeftCm",
       key: "thighLeftCm",
       label: "Coxa E",
       cm: est.thighLeftCm,
@@ -414,8 +451,18 @@ export function buildFallbackTracesForAngle(
       y: 675,
     },
     {
+      id: "calfRight",
       key: "calfCm",
-      label: "Panturrilha",
+      label: "Panturrilha D",
+      cm: est.calfCm,
+      x1: clamp(Math.round(cx - hw * 0.68), 30, 920),
+      x2: clamp(Math.round(cx - hw * 0.14), 50, 940),
+      y: 830,
+    },
+    {
+      id: "calfLeft",
+      key: "calfCm",
+      label: "Panturrilha E",
       cm: est.calfCm,
       x1: clamp(Math.round(cx + hw * 0.14), 50, 940),
       x2: clamp(Math.round(cx + hw * 0.68), 80, 970),
@@ -1011,18 +1058,28 @@ function buildIdealGeometry(
 }
 
 interface PositionedTrace {
+  traceId: string;
   trace: CircumferenceTraceLine;
   color: string;
   sx1: number;
+  sy1: number;
   sx2: number;
+  sy2: number;
   sy: number;
   midX: number;
+  midY: number;
   spanW: number;
-  arcDepth: number;
+  tickDx: number;
+  tickDy: number;
   labelSide: "left" | "right";
   labelX: number;
   labelY: number;
   anchorX: number;
+  anchorY: number;
+}
+
+function getTraceUniqueId(trace: CircumferenceTraceLine, index: number): string {
+  return trace.id || `${trace.key}_${index}`;
 }
 
 function computeTraceLayout(
@@ -1033,71 +1090,155 @@ function computeTraceLayout(
 ): PositionedTrace[] {
   if (!traces.length) return [];
 
-  const sorted = [...traces].sort((a, b) => a.y - b.y);
-  const badgeH = compact ? 38 : 34;
-  const minGapY = compact ? 44 : 40;
-  const edgePad = compact ? 16 : 22;
-  const topSafeY = compact ? 74 : 68;
+  const badgeH = compact ? 36 : 33;
+  const minGapY = compact ? 42 : 38;
+  const edgePad = compact ? 14 : 20;
+  const topLeftSafeY = compact ? 82 : 76; // Clears top-left green HUD stamp
+  const topRightSafeY = compact ? 38 : 34;
 
-  let lastLeftY = topSafeY - minGapY;
-  let lastRightY = topSafeY - minGapY;
+  // Separate Arm traces so they pin neatly in the upper external corners
+  // and NEVER collide with Chest / Neck / Waist labels
+  const armItems: Array<{ trace: CircumferenceTraceLine; origIdx: number }> = [];
+  const bodyItems: Array<{ trace: CircumferenceTraceLine; origIdx: number }> = [];
+  traces.forEach((trace, origIdx) => {
+    if (trace.key === "armRightCm" || trace.key === "armLeftCm") {
+      armItems.push({ trace, origIdx });
+    } else {
+      bodyItems.push({ trace, origIdx });
+    }
+  });
 
-  return sorted.map((trace, idx) => {
+  bodyItems.sort((a, b) => a.trace.y - b.trace.y);
+
+  const calfCount = traces.filter((t) => t.key === "calfCm").length;
+
+  let lastLeftY = topLeftSafeY - minGapY;
+  let lastRightY = topRightSafeY - minGapY;
+
+  const positioned: PositionedTrace[] = [];
+
+  const makeGeometry = (trace: CircumferenceTraceLine, origIdx: number) => {
     const sx1 = (trace.x1 / 1000) * vbW;
+    const sy1 = ((trace.y1 ?? trace.y) / 1000) * vbH;
     const sx2 = (trace.x2 / 1000) * vbW;
-    const sy = (trace.y / 1000) * vbH;
+    const sy2 = ((trace.y2 ?? trace.y) / 1000) * vbH;
     const midX = (sx1 + sx2) / 2;
-    const spanW = Math.max(20, sx2 - sx1);
-    const arcDepth = Math.min(28, Math.max(8, spanW * 0.12));
+    const midY = (sy1 + sy2) / 2;
+    const dx = sx2 - sx1;
+    const dy = sy2 - sy1;
+    const spanLen = Math.max(16, Math.hypot(dx, dy));
+    // Unit vector perpendicular to the caliper bar (vertical when line is horizontal, 90deg to biceps when angled)
+    const tickDx = -dy / spanLen;
+    const tickDy = dx / spanLen;
+    return {
+      traceId: getTraceUniqueId(trace, origIdx),
+      sx1,
+      sy1,
+      sx2,
+      sy2,
+      sy: midY,
+      midX,
+      midY,
+      spanW: spanLen,
+      tickDx,
+      tickDy,
+    };
+  };
+
+  // 1. Place Arms in the upper external corners first
+  for (const { trace, origIdx } of armItems) {
+    const g = makeGeometry(trace, origIdx);
+    const labelSide: "left" | "right" = g.midX <= vbW * 0.5 ? "left" : "right";
+    const desiredY =
+      labelSide === "left"
+        ? Math.min(Math.max(topLeftSafeY, g.midY - 36), topLeftSafeY + 26)
+        : Math.min(Math.max(topRightSafeY, g.midY - 46), topRightSafeY + 34);
+
+    let labelY = desiredY;
+    if (labelSide === "left") {
+      if (labelY - lastLeftY < minGapY) labelY = lastLeftY + minGapY;
+      lastLeftY = labelY;
+    } else {
+      if (labelY - lastRightY < minGapY) labelY = lastRightY + minGapY;
+      lastRightY = labelY;
+    }
+
+    // Connect leader from whichever endpoint is closer to the outer edge
+    const useP1 = labelSide === "left" ? g.sx1 <= g.sx2 : g.sx1 >= g.sx2;
+    const anchorX = useP1 ? g.sx1 : g.sx2;
+    const anchorY = useP1 ? g.sy1 : g.sy2;
+
+    positioned.push({
+      ...g,
+      trace,
+      color: getCircumferenceColor(trace.key),
+      labelSide,
+      labelX: labelSide === "left" ? edgePad : vbW - edgePad,
+      labelY,
+      anchorX,
+      anchorY,
+    });
+  }
+
+  // 2. Place Torso & Lower-limb traces flowing top-to-bottom with guaranteed vertical separation
+  bodyItems.forEach(({ trace, origIdx }, idx) => {
+    const g = makeGeometry(trace, origIdx);
 
     let labelSide: "left" | "right";
-    if (trace.key === "armRightCm" || trace.key === "thighRightCm") {
-      labelSide = "left";
-    } else if (trace.key === "armLeftCm" || trace.key === "thighLeftCm") {
-      labelSide = "right";
+    if (trace.key === "thighRightCm" || trace.id === "calfRight") {
+      labelSide = g.midX <= vbW * 0.52 ? "left" : "right";
+    } else if (trace.key === "thighLeftCm" || trace.id === "calfLeft") {
+      labelSide = g.midX >= vbW * 0.48 ? "right" : "left";
+    } else if (trace.key === "calfCm" && calfCount >= 2) {
+      labelSide = g.midX < vbW * 0.5 ? "left" : "right";
     } else {
-      const spaceLeft = sx1;
-      const spaceRight = vbW - sx2;
-      if (Math.abs(spaceLeft - spaceRight) > 90) {
+      const spaceLeft = Math.min(g.sx1, g.sx2);
+      const spaceRight = vbW - Math.max(g.sx1, g.sx2);
+      if (Math.abs(spaceLeft - spaceRight) > 85) {
         labelSide = spaceRight >= spaceLeft ? "right" : "left";
       } else {
-        labelSide = idx % 2 === 0 ? "right" : "left";
+        // Alternate cleanly while avoiding piling onto the side with an arm badge
+        if (trace.key === "neckCm" || trace.key === "chestCm") {
+          labelSide = "right";
+        } else {
+          labelSide = idx % 2 === 0 ? "right" : "left";
+        }
       }
     }
 
-    let labelY = Math.max(topSafeY, sy);
+    const safeMinY = labelSide === "left" ? topLeftSafeY : topRightSafeY;
+    let labelY = Math.max(safeMinY, g.midY);
     if (labelSide === "left") {
       if (labelY - lastLeftY < minGapY) {
         labelY = lastLeftY + minGapY;
       }
-      labelY = Math.min(vbH - badgeH * 0.8, Math.max(topSafeY, labelY));
+      labelY = Math.min(vbH - badgeH * 0.75, Math.max(safeMinY, labelY));
       lastLeftY = labelY;
     } else {
       if (labelY - lastRightY < minGapY) {
         labelY = lastRightY + minGapY;
       }
-      labelY = Math.min(vbH - badgeH * 0.8, Math.max(topSafeY, labelY));
+      labelY = Math.min(vbH - badgeH * 0.75, Math.max(safeMinY, labelY));
       lastRightY = labelY;
     }
 
-    const labelX = labelSide === "left" ? edgePad : vbW - edgePad;
-    const anchorX = labelSide === "left" ? sx1 : sx2;
+    const useP1 = labelSide === "left" ? g.sx1 <= g.sx2 : g.sx1 >= g.sx2;
+    const anchorX = useP1 ? g.sx1 : g.sx2;
+    const anchorY = useP1 ? g.sy1 : g.sy2;
 
-    return {
+    positioned.push({
+      ...g,
       trace,
       color: getCircumferenceColor(trace.key),
-      sx1,
-      sx2,
-      sy,
-      midX,
-      spanW,
-      arcDepth,
       labelSide,
-      labelX,
+      labelX: labelSide === "left" ? edgePad : vbW - edgePad,
       labelY,
       anchorX,
-    };
+      anchorY,
+    });
   });
+
+  return positioned;
 }
 
 function renderChevronPath(
@@ -1123,17 +1264,30 @@ interface AnnotatedProgressPhotoProps {
   usingFallbackTraces?: boolean;
   showTraces: boolean;
   idealConfig?: IdealBodyOverlayConfig;
+  aiMeasurements?: AiBodyMeasurementsEstimate;
   edgeConfig?: EdgeDetectionConfig;
+  editable?: boolean;
+  onTracesChange?: (updatedTraces: CircumferenceTraceLine[]) => void;
   onDetectionMeta?: (meta: {
     confidencePct: number;
     snappedCount: number;
     totalTraces: number;
+    engine?: "mediapipe" | "sobel-fallback";
   }) => void;
   highlightedKey?: CircumferenceKey | null;
   onSelectTrace?: (key: CircumferenceKey) => void;
   onImageClick?: () => void;
   compact?: boolean;
   className?: string;
+}
+
+interface DragSession {
+  traceId: string;
+  handle: "p1" | "p2" | "mid";
+  pointerId: number;
+  startNormX: number;
+  startNormY: number;
+  origTrace: CircumferenceTraceLine;
 }
 
 export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
@@ -1143,7 +1297,10 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
   usingFallbackTraces = false,
   showTraces,
   idealConfig,
+  aiMeasurements,
   edgeConfig,
+  editable = false,
+  onTracesChange,
   onDetectionMeta,
   highlightedKey = null,
   onSelectTrace,
@@ -1153,6 +1310,10 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const dragSessionRef = useRef<DragSession | null>(null);
+  const dragDraftRef = useRef<CircumferenceTraceLine[] | null>(null);
+
   const gradientId = useMemo(
     () => `ideal_green_grad_${Math.random().toString(36).slice(2, 8)}`,
     []
@@ -1166,8 +1327,13 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
     w: 750,
     h: 1000,
   });
-  const [autoDetectedBody, setAutoDetectedBody] =
-    useState<DetectedHorizontalBody | null>(null);
+  const [imgLoadedTick, setImgLoadedTick] = useState(0);
+  const [hybridResult, setHybridResult] =
+    useState<HybridBodyAnalysisResult | null>(null);
+  const [dragDraftTraces, setDragDraftTraces] = useState<
+    CircumferenceTraceLine[] | null
+  >(null);
+  const [activeDragId, setActiveDragId] = useState<string | null>(null);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -1190,83 +1356,100 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
   }, []);
 
   const angle: PhotoAngle = idealConfig?.angle ?? "front";
+  const vbW = 1000;
+  const vbH = useMemo(() => {
+    if (naturalSize.w <= 0 || naturalSize.h <= 0) return 1333;
+    return Math.max(
+      400,
+      Math.min(2500, Math.round((naturalSize.h / naturalSize.w) * vbW))
+    );
+  }, [naturalSize]);
 
-  const syncFromImageElement = (img: HTMLImageElement | null) => {
-    if (!img || img.naturalWidth <= 0 || img.naturalHeight <= 0) return;
-    setNaturalSize({
-      w: img.naturalWidth,
-      h: img.naturalHeight,
-    });
+  // Light signature so MediaPipe re-runs cleanly whenever manual calibrations or saved cm values change
+  const tracesSignature = useMemo(
+    () =>
+      traces
+        .map(
+          (t) =>
+            `${t.id || t.key}:${t.cm}:${t.manual ? `m${t.x1}_${t.y1 ?? t.y}_${t.x2}_${t.y2 ?? t.y}` : "a"}`
+        )
+        .join("|"),
+    [traces]
+  );
 
-    // Always snap horizontal circumference traces using adjustable Sobel + Gaussian edge detection
-    const needsPixelMeasurement = traces.length > 0;
-    const needsSideFacing = angle === "side" && !idealConfig?.sideFacing;
-    const needsEdgePreview = Boolean(edgeConfig?.showEdgeMap);
-
-    if (needsPixelMeasurement || needsSideFacing || needsEdgePreview) {
-      const detected = detectHorizontalBodyWithEdges(
-        img,
-        traces,
-        angle,
-        needsPixelMeasurement,
-        edgeConfig
-      );
-      setAutoDetectedBody(detected);
-      if (detected && onDetectionMeta && needsPixelMeasurement) {
-        onDetectionMeta({
-          confidencePct: detected.edgeConfidencePct,
-          snappedCount: detected.snappedCount,
-          totalTraces: traces.length,
-        });
-      }
-    } else {
-      setAutoDetectedBody(null);
-    }
-  };
-
+  // Run Hybrid MediaPipe Pose Landmarker + Image Segmenter pipeline asynchronously
   useEffect(() => {
     const img = imgRef.current;
-    if (img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
-      syncFromImageElement(img);
+    if (!img || !img.complete || img.naturalWidth <= 0 || img.naturalHeight <= 0) {
+      return;
     }
+
+    let cancelled = false;
+    void analyzeBodyWithHybridVision({
+      img,
+      baseTraces: traces,
+      angle,
+      heightCm: idealConfig?.heightCm ?? 175,
+      vbW,
+      vbH,
+      aiMeasurements,
+      edgeConfig,
+    }).then((res) => {
+      if (cancelled || !res) return;
+      setHybridResult(res);
+      if (onDetectionMeta && res.traces.length > 0) {
+        onDetectionMeta({
+          confidencePct: res.edgeConfidencePct,
+          snappedCount: res.snappedCount,
+          totalTraces: res.traces.length,
+          engine: res.engine,
+        });
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     src,
+    imgLoadedTick,
     usingFallbackTraces,
     angle,
-    traces.length,
+    tracesSignature,
+    idealConfig?.heightCm,
+    vbW,
+    vbH,
+    Boolean(aiMeasurements),
     edgeConfig?.sensitivity,
     edgeConfig?.smoothing,
     edgeConfig?.marginBias,
     edgeConfig?.showEdgeMap,
   ]);
 
-  // Snap every horizontal circumference trace directly onto the real detected body edges of the photo
   const effectiveTraces = useMemo(() => {
-    if (!traces.length) return [];
-    if (
-      autoDetectedBody &&
-      autoDetectedBody.traces.length === traces.length
-    ) {
-      return autoDetectedBody.traces;
+    if (hybridResult && hybridResult.traces.length > 0) {
+      return hybridResult.traces;
     }
     return traces;
-  }, [traces, autoDetectedBody]);
+  }, [traces, hybridResult]);
+
+  const displayedTraces = dragDraftTraces ?? effectiveTraces;
 
   const resolvedIdealConfig = useMemo<IdealBodyOverlayConfig | undefined>(() => {
     if (!idealConfig) return undefined;
     if (
       idealConfig.angle === "side" &&
       !idealConfig.sideFacing &&
-      autoDetectedBody?.sideFacing
+      hybridResult?.sideFacing
     ) {
       return {
         ...idealConfig,
-        sideFacing: autoDetectedBody.sideFacing,
+        sideFacing: hybridResult.sideFacing,
       };
     }
     return idealConfig;
-  }, [idealConfig, autoDetectedBody?.sideFacing]);
+  }, [idealConfig, hybridResult?.sideFacing]);
 
   const fittedBox = useMemo(() => {
     if (
@@ -1287,27 +1470,234 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
     };
   }, [containerSize, naturalSize]);
 
-  const vbW = 1000;
-  const vbH = useMemo(() => {
-    if (naturalSize.w <= 0 || naturalSize.h <= 0) return 1333;
-    return Math.max(
-      400,
-      Math.min(2500, Math.round((naturalSize.h / naturalSize.w) * vbW))
-    );
-  }, [naturalSize]);
-
   const layout = useMemo(
-    () => (showTraces ? computeTraceLayout(effectiveTraces, vbW, vbH, compact) : []),
-    [showTraces, effectiveTraces, vbW, vbH, compact]
+    () => (showTraces ? computeTraceLayout(displayedTraces, vbW, vbH, compact) : []),
+    [showTraces, displayedTraces, vbW, vbH, compact]
   );
 
-  const idealGeo = useMemo(() => {
+  // Merge real MediaPipe segmented silhouette contour + anatomical posture landmarks
+  // with target-weight metadata (falling back to buildIdealGeometry only if segmentation hasn't loaded yet)
+  const renderedGreenMask = useMemo(() => {
     if (!resolvedIdealConfig?.showIdealShadow) return null;
-    return buildIdealGeometry(effectiveTraces, resolvedIdealConfig, vbW, vbH);
-  }, [effectiveTraces, resolvedIdealConfig, vbW, vbH]);
+    const fallbackGeo = buildIdealGeometry(
+      displayedTraces,
+      resolvedIdealConfig,
+      vbW,
+      vbH
+    );
+
+    if (hybridResult?.silhouettePath) {
+      return {
+        isSegmentedRealBody: true,
+        silhouettePath: hybridResult.silhouettePath,
+        postureLine: hybridResult.postureLine,
+        shoulderBar: hybridResult.shoulderBar,
+        hipBar: hybridResult.hipBar,
+        postureNodes: hybridResult.postureNodes,
+        directionCues: [] as IdealGeometry["directionCues"],
+        badgeText: fallbackGeo.badgeText,
+      };
+    }
+
+    return {
+      isSegmentedRealBody: false,
+      silhouettePath: fallbackGeo.silhouettePath,
+      postureLine: fallbackGeo.postureLine,
+      shoulderBar: {
+        x1: fallbackGeo.shoulderBar.x1,
+        y1: fallbackGeo.shoulderBar.y,
+        x2: fallbackGeo.shoulderBar.x2,
+        y2: fallbackGeo.shoulderBar.y,
+      },
+      hipBar: {
+        x1: fallbackGeo.hipBar.x1,
+        y1: fallbackGeo.hipBar.y,
+        x2: fallbackGeo.hipBar.x2,
+        y2: fallbackGeo.hipBar.y,
+      },
+      postureNodes: fallbackGeo.postureNodes,
+      directionCues: fallbackGeo.directionCues,
+      badgeText: fallbackGeo.badgeText,
+    };
+  }, [displayedTraces, resolvedIdealConfig, vbW, vbH, hybridResult]);
+
+  // Pointer helpers for interactive circular drag handles (Calibração Fina)
+  const clientToNorm = (
+    clientX: number,
+    clientY: number
+  ): { nx: number; ny: number } | null => {
+    const svg = svgRef.current;
+    if (!svg) return null;
+    const rect = svg.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const nx = clamp(Math.round(((clientX - rect.left) / rect.width) * 1000), 8, 992);
+    const ny = clamp(Math.round(((clientY - rect.top) / rect.height) * 1000), 8, 992);
+    return { nx, ny };
+  };
+
+  const handleStartDrag = (
+    e: React.PointerEvent<SVGGElement>,
+    item: PositionedTrace,
+    handle: "p1" | "p2" | "mid"
+  ) => {
+    if (!editable) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const norm = clientToNorm(e.clientX, e.clientY);
+    if (!norm) return;
+
+    const svg = svgRef.current;
+    if (svg) {
+      try {
+        svg.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if pointer capture is unsupported
+      }
+    }
+
+    const baseList = effectiveTraces.map((t, i) => ({
+      ...t,
+      id: getTraceUniqueId(t, i),
+    }));
+    const orig =
+      baseList.find((t) => t.id === item.traceId) || {
+        ...item.trace,
+        id: item.traceId,
+      };
+
+    dragSessionRef.current = {
+      traceId: item.traceId,
+      handle,
+      pointerId: e.pointerId,
+      startNormX: norm.nx,
+      startNormY: norm.ny,
+      origTrace: { ...orig },
+    };
+    dragDraftRef.current = baseList;
+    setDragDraftTraces(baseList);
+    setActiveDragId(item.traceId);
+    onSelectTrace?.(item.trace.key);
+  };
+
+  const handleSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    const session = dragSessionRef.current;
+    const draft = dragDraftRef.current;
+    if (!session || !draft) return;
+
+    const norm = clientToNorm(e.clientX, e.clientY);
+    if (!norm) return;
+
+    const isArm =
+      session.origTrace.key === "armRightCm" ||
+      session.origTrace.key === "armLeftCm";
+    const bodyHeightNorm = hybridResult?.bodyHeightNorm ?? 840;
+    const heightCm = idealConfig?.heightCm ?? 175;
+
+    const nextList = draft.map((t, idx) => {
+      const tid = getTraceUniqueId(t, idx);
+      if (tid !== session.traceId) return t;
+
+      const origY1 = session.origTrace.y1 ?? session.origTrace.y;
+      const origY2 = session.origTrace.y2 ?? session.origTrace.y;
+      let x1 = session.origTrace.x1;
+      let y1 = origY1;
+      let x2 = session.origTrace.x2;
+      let y2 = origY2;
+
+      if (session.handle === "p1") {
+        if (isArm) {
+          x1 = norm.nx;
+          y1 = norm.ny;
+          if (Math.hypot(x2 - x1, y2 - y1) < 16) {
+            x1 = clamp(x2 - 16, 8, 992);
+          }
+        } else {
+          x1 = clamp(norm.nx, 8, x2 - 14);
+          y1 = session.origTrace.y;
+          y2 = session.origTrace.y;
+        }
+      } else if (session.handle === "p2") {
+        if (isArm) {
+          x2 = norm.nx;
+          y2 = norm.ny;
+          if (Math.hypot(x2 - x1, y2 - y1) < 16) {
+            x2 = clamp(x1 + 16, 8, 992);
+          }
+        } else {
+          x2 = clamp(norm.nx, x1 + 14, 992);
+          y1 = session.origTrace.y;
+          y2 = session.origTrace.y;
+        }
+      } else {
+        // Center anchor: shift vertically (and laterally for arms) while preserving span
+        const dy = norm.ny - session.startNormY;
+        const dx = isArm ? norm.nx - session.startNormX : 0;
+        x1 = clamp(session.origTrace.x1 + dx, 8, 992);
+        x2 = clamp(session.origTrace.x2 + dx, 8, 992);
+        y1 = clamp(origY1 + dy, 12, 988);
+        y2 = clamp(origY2 + dy, 12, 988);
+      }
+
+      const y = Math.round((y1 + y2) / 2);
+      const recalculatedCm =
+        session.handle === "mid"
+          ? session.origTrace.cm
+          : estimateCircumferenceCmFromSpan({
+              x1,
+              y1,
+              x2,
+              y2,
+              vbW,
+              vbH,
+              bodyHeightNorm,
+              heightCm,
+              key: t.key,
+              angle,
+            });
+
+      return {
+        ...t,
+        id: tid,
+        x1,
+        y1: isArm ? y1 : y,
+        x2,
+        y2: isArm ? y2 : y,
+        y,
+        cm: recalculatedCm,
+        manual: true,
+      };
+    });
+
+    dragDraftRef.current = nextList;
+    setDragDraftTraces(nextList);
+  };
+
+  const handleSvgPointerEnd = (e: React.PointerEvent<SVGSVGElement>) => {
+    const session = dragSessionRef.current;
+    if (!session) return;
+
+    const svg = svgRef.current;
+    if (svg && svg.hasPointerCapture(e.pointerId)) {
+      try {
+        svg.releasePointerCapture(e.pointerId);
+      } catch {
+        // Ignore release errors
+      }
+    }
+
+    const committed = dragDraftRef.current;
+    dragSessionRef.current = null;
+    dragDraftRef.current = null;
+    setActiveDragId(null);
+
+    if (committed && onTracesChange) {
+      onTracesChange(committed);
+    }
+    setDragDraftTraces(null);
+  };
 
   const hasVisibleTraces = showTraces && layout.length > 0;
-  const hasAnyOverlay = hasVisibleTraces || Boolean(idealGeo);
+  const hasAnyOverlay = hasVisibleTraces || Boolean(renderedGreenMask);
 
   return (
     <div
@@ -1329,16 +1719,22 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
           src={src}
           alt={alt}
           referrerPolicy="no-referrer"
-          onLoad={(e) => syncFromImageElement(e.currentTarget)}
-          onClick={onImageClick}
+          onLoad={(e) => {
+            const el = e.currentTarget;
+            if (el.naturalWidth > 0 && el.naturalHeight > 0) {
+              setNaturalSize({ w: el.naturalWidth, h: el.naturalHeight });
+              setImgLoadedTick((t) => t + 1);
+            }
+          }}
+          onClick={editable ? undefined : onImageClick}
           className={`block w-full h-full ${
             fittedBox ? "object-fill" : "object-contain"
-          } ${onImageClick ? "cursor-pointer" : ""}`}
+          } ${onImageClick && !editable ? "cursor-pointer" : ""}`}
         />
 
-        {edgeConfig?.showEdgeMap && autoDetectedBody?.edgePreviewDataUrl && (
+        {edgeConfig?.showEdgeMap && hybridResult?.edgePreviewDataUrl && (
           <img
-            src={autoDetectedBody.edgePreviewDataUrl}
+            src={hybridResult.edgePreviewDataUrl}
             alt=""
             aria-hidden="true"
             className="absolute inset-0 z-[5] w-full h-full object-fill pointer-events-none opacity-85"
@@ -1347,101 +1743,107 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
 
         {hasAnyOverlay && (
           <svg
+            ref={svgRef}
             viewBox={`0 0 ${vbW} ${vbH}`}
             preserveAspectRatio="none"
-            aria-label="Sombra fixa de meta de peso em verde e traços horizontais de medida sobre a foto"
-            className="absolute inset-0 z-10 w-full h-full pointer-events-none"
+            aria-label="Contorno corporal segmentado em verde e linhas de circunferência anatômicas sobre a foto"
+            onPointerMove={handleSvgPointerMove}
+            onPointerUp={handleSvgPointerEnd}
+            onPointerCancel={handleSvgPointerEnd}
+            className={`absolute inset-0 z-10 w-full h-full ${
+              activeDragId ? "pointer-events-auto touch-none" : "pointer-events-none"
+            }`}
           >
             <defs>
               <linearGradient id={gradientId} x1="0%" y1="0%" x2="0%" y2="100%">
-                <stop offset="0%" stopColor="#22C55E" stopOpacity="0.26" />
-                <stop offset="50%" stopColor="#10B981" stopOpacity="0.18" />
-                <stop offset="100%" stopColor="#10B981" stopOpacity="0.11" />
+                <stop offset="0%" stopColor="#22C55E" stopOpacity="0.24" />
+                <stop offset="50%" stopColor="#10B981" stopOpacity="0.16" />
+                <stop offset="100%" stopColor="#10B981" stopOpacity="0.10" />
               </linearGradient>
             </defs>
 
-            {/* LAYER 1: Fixed Target-Weight Green Ideal Silhouette Shadow */}
-            {idealGeo && (
-              <g aria-label="Sombra verde fixa da meta de peso e postura ideal">
+            {/* LAYER 1: Real MediaPipe Segmented Green Dotted Silhouette Contour (including raised/lowered arms, profile & back) */}
+            {renderedGreenMask && (
+              <g aria-label="Contorno corporal verde segmentado por MediaPipe e guia postural">
                 <path
-                  d={idealGeo.silhouettePath}
+                  d={renderedGreenMask.silhouettePath}
                   fill={`url(#${gradientId})`}
-                  stroke="rgba(5, 46, 22, 0.75)"
-                  strokeWidth={compact ? 10 : 8}
+                  stroke="rgba(5, 46, 22, 0.72)"
+                  strokeWidth={compact ? 9.5 : 7.5}
                   strokeLinejoin="round"
                 />
 
                 <path
-                  d={idealGeo.silhouettePath}
+                  d={renderedGreenMask.silhouettePath}
                   fill="none"
                   stroke="#22C55E"
-                  strokeWidth={compact ? 5 : 3.8}
+                  strokeWidth={compact ? 4.8 : 3.6}
                   strokeDasharray="16 10"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 />
 
-                {/* Ideal Posture Plumb Line */}
+                {/* Anatomical Posture Plumb Line */}
                 <line
-                  x1={idealGeo.postureLine.x}
-                  y1={idealGeo.postureLine.y1}
-                  x2={idealGeo.postureLine.x}
-                  y2={idealGeo.postureLine.y2}
-                  stroke="rgba(5, 46, 22, 0.65)"
-                  strokeWidth={compact ? 6 : 4.5}
+                  x1={renderedGreenMask.postureLine.x}
+                  y1={renderedGreenMask.postureLine.y1}
+                  x2={renderedGreenMask.postureLine.x}
+                  y2={renderedGreenMask.postureLine.y2}
+                  stroke="rgba(5, 46, 22, 0.62)"
+                  strokeWidth={compact ? 5.5 : 4.2}
                 />
                 <line
-                  x1={idealGeo.postureLine.x}
-                  y1={idealGeo.postureLine.y1}
-                  x2={idealGeo.postureLine.x}
-                  y2={idealGeo.postureLine.y2}
+                  x1={renderedGreenMask.postureLine.x}
+                  y1={renderedGreenMask.postureLine.y1}
+                  x2={renderedGreenMask.postureLine.x}
+                  y2={renderedGreenMask.postureLine.y2}
                   stroke="#34D399"
-                  strokeWidth={compact ? 3 : 2.4}
+                  strokeWidth={compact ? 2.8 : 2.2}
                   strokeDasharray="10 8"
                 />
 
-                {/* Level Shoulders & Pelvis Alignment Guides */}
+                {/* Shoulder & Hip Alignment Guides anchored to Pose Landmarks */}
                 <line
-                  x1={idealGeo.shoulderBar.x1}
-                  y1={idealGeo.shoulderBar.y}
-                  x2={idealGeo.shoulderBar.x2}
-                  y2={idealGeo.shoulderBar.y}
+                  x1={renderedGreenMask.shoulderBar.x1}
+                  y1={renderedGreenMask.shoulderBar.y1}
+                  x2={renderedGreenMask.shoulderBar.x2}
+                  y2={renderedGreenMask.shoulderBar.y2}
                   stroke="#34D399"
-                  strokeWidth={compact ? 2.8 : 2.2}
+                  strokeWidth={compact ? 2.6 : 2.1}
                   strokeDasharray="6 6"
                   opacity={0.85}
                 />
                 <line
-                  x1={idealGeo.hipBar.x1}
-                  y1={idealGeo.hipBar.y}
-                  x2={idealGeo.hipBar.x2}
-                  y2={idealGeo.hipBar.y}
+                  x1={renderedGreenMask.hipBar.x1}
+                  y1={renderedGreenMask.hipBar.y1}
+                  x2={renderedGreenMask.hipBar.x2}
+                  y2={renderedGreenMask.hipBar.y2}
                   stroke="#34D399"
-                  strokeWidth={compact ? 2.5 : 2}
+                  strokeWidth={compact ? 2.4 : 1.9}
                   strokeDasharray="6 6"
                   opacity={0.78}
                 />
 
                 {/* Posture Alignment Nodes */}
-                {idealGeo.postureNodes.map((node, idx) => (
+                {renderedGreenMask.postureNodes.map((node, idx) => (
                   <g key={`${node.label}_${idx}`}>
                     <circle
                       cx={node.x}
                       cy={node.y}
-                      r={compact ? 9.5 : 7.5}
+                      r={compact ? 8.5 : 6.8}
                       fill="rgba(5, 46, 22, 0.85)"
                     />
                     <circle
                       cx={node.x}
                       cy={node.y}
-                      r={compact ? 5.5 : 4.5}
+                      r={compact ? 4.8 : 4}
                       fill="#4ADE80"
                     />
                   </g>
                 ))}
 
-                {/* Direction Chevrons showing what to lose or gain to hit target weight */}
-                {idealGeo.directionCues.map((cue, idx) => (
+                {/* Direction Chevrons (fallback mode only) */}
+                {renderedGreenMask.directionCues.map((cue, idx) => (
                   <g key={`cue_${idx}`}>
                     <path
                       d={renderChevronPath(cue.x, cue.y, cue.dir, compact ? 15 : 13)}
@@ -1464,15 +1866,15 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
 
                 {/* Top-left compact green target-weight HUD stamp */}
                 {(() => {
-                  const fs = compact ? 22 : 19;
-                  const txt = idealGeo.badgeText;
+                  const fs = compact ? 21 : 18;
+                  const txt = renderedGreenMask.badgeText;
                   const boxW = Math.min(
                     vbW - 36,
-                    Math.max(190, txt.length * fs * 0.58 + 38)
+                    Math.max(184, txt.length * fs * 0.58 + 38)
                   );
-                  const boxH = compact ? 38 : 34;
-                  const bx = 18;
-                  const by = 16;
+                  const boxH = compact ? 36 : 32;
+                  const bx = 16;
+                  const by = 14;
                   return (
                     <g>
                       <rect
@@ -1481,18 +1883,18 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
                         width={boxW}
                         height={boxH}
                         rx={10}
-                        fill="rgba(5, 46, 22, 0.86)"
+                        fill="rgba(5, 46, 22, 0.88)"
                         stroke="#22C55E"
                         strokeWidth={2.2}
                       />
                       <circle
-                        cx={bx + 18}
+                        cx={bx + 17}
                         cy={by + boxH / 2}
-                        r={5}
+                        r={4.8}
                         fill="#4ADE80"
                       />
                       <text
-                        x={bx + 32}
+                        x={bx + 30}
                         y={by + boxH / 2 + fs * 0.34}
                         textAnchor="start"
                         fill="#FFFFFF"
@@ -1508,47 +1910,65 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
               </g>
             )}
 
-            {/* LAYER 2: Straight Horizontal AI Measurement Caliper Traces (Real Body Width) */}
+            {/* LAYER 2: Landmark-Anchored Circumference Caliper Traces (Arms, Torso, Thighs, Calves) */}
             {hasVisibleTraces &&
               layout.map((item) => {
-                const isHighlighted = highlightedKey === item.trace.key;
+                const isDraggingThis = activeDragId === item.traceId;
+                const isHighlighted =
+                  isDraggingThis || highlightedKey === item.trace.key;
                 const isDimmed =
+                  !isDraggingThis &&
                   highlightedKey !== null &&
-                  highlightedKey !== item.trace.key;
+                  highlightedKey !== item.trace.key &&
+                  !editable;
+
+                const isArm =
+                  item.trace.key === "armRightCm" ||
+                  item.trace.key === "armLeftCm";
 
                 const strokeW = isHighlighted
                   ? compact
-                    ? 7.5
-                    : 6
+                    ? 7.2
+                    : 5.8
                   : compact
-                  ? 5
-                  : 4.2;
-                const tickHalfH = isHighlighted
+                  ? 4.8
+                  : 4;
+                const tickHalf = isHighlighted
                   ? compact
-                    ? 16
-                    : 14
+                    ? 15
+                    : 13
                   : compact
-                  ? 13
-                  : 11;
+                  ? 12
+                  : 10;
                 const pinR = isHighlighted
                   ? compact
-                    ? 8.5
-                    : 7
+                    ? 8
+                    : 6.5
                   : compact
-                  ? 6.2
-                  : 5.2;
+                  ? 5.8
+                  : 4.8;
+
+                const t1xA = item.sx1 - item.tickDx * tickHalf;
+                const t1yA = item.sy1 - item.tickDy * tickHalf;
+                const t1xB = item.sx1 + item.tickDx * tickHalf;
+                const t1yB = item.sy1 + item.tickDy * tickHalf;
+
+                const t2xA = item.sx2 - item.tickDx * tickHalf;
+                const t2yA = item.sy2 - item.tickDy * tickHalf;
+                const t2xB = item.sx2 + item.tickDx * tickHalf;
+                const t2yB = item.sy2 + item.tickDy * tickHalf;
 
                 const tagText =
-                  !compact || isHighlighted
+                  !compact || isHighlighted || isArm
                     ? `${item.trace.label} ${item.trace.cm.toFixed(1)}cm`
                     : `${item.trace.cm.toFixed(0)}cm`;
-                const fontSize = compact ? (isHighlighted ? 27 : 24) : 22;
+                const fontSize = compact ? (isHighlighted ? 25 : 22) : 21;
                 const charW = fontSize * 0.58;
                 const pillW = Math.max(
-                  compact ? 82 : 112,
-                  tagText.length * charW + 24
+                  compact ? 80 : 112,
+                  tagText.length * charW + 22
                 );
-                const pillH = compact ? 35 : 32;
+                const pillH = compact ? 34 : 31;
                 const pillX =
                   item.labelSide === "left"
                     ? item.labelX
@@ -1557,82 +1977,86 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
                 const leaderEndX =
                   item.labelSide === "left" ? pillX + pillW : pillX;
 
+                const handleR = compact ? 11.5 : 10.5;
+                const midHandleR = compact ? 8.5 : 7.8;
+
                 return (
                   <g
-                    key={item.trace.key}
+                    key={item.traceId}
                     style={{
-                      opacity: isDimmed ? 0.24 : 1,
-                      transition: "opacity 180ms ease",
+                      opacity: isDimmed ? 0.25 : 1,
+                      transition: isDraggingThis ? "none" : "opacity 180ms ease",
                     }}
                   >
-                    {/* Straight horizontal caliper bar (dark outline + crisp color) */}
+                    {/* Caliper bar (dark halo + crisp dashed/solid accent line) */}
                     <line
                       x1={item.sx1}
-                      y1={item.sy}
+                      y1={item.sy1}
                       x2={item.sx2}
-                      y2={item.sy}
+                      y2={item.sy2}
                       stroke="rgba(11, 11, 13, 0.88)"
-                      strokeWidth={strokeW + 4.5}
+                      strokeWidth={strokeW + 4.2}
                       strokeLinecap="round"
                     />
                     <line
                       x1={item.sx1}
-                      y1={item.sy}
+                      y1={item.sy1}
                       x2={item.sx2}
-                      y2={item.sy}
+                      y2={item.sy2}
                       stroke={item.color}
                       strokeWidth={strokeW}
+                      strokeDasharray={isDraggingThis ? undefined : "10 6"}
                       strokeLinecap="round"
                     />
 
-                    {/* Vertical caliper end-ticks marking exact left & right body edges */}
+                    {/* Perpendicular end-ticks marking exact skin borders */}
                     <line
-                      x1={item.sx1}
-                      y1={item.sy - tickHalfH}
-                      x2={item.sx1}
-                      y2={item.sy + tickHalfH}
+                      x1={t1xA}
+                      y1={t1yA}
+                      x2={t1xB}
+                      y2={t1yB}
                       stroke="rgba(11, 11, 13, 0.88)"
-                      strokeWidth={strokeW + 3.5}
+                      strokeWidth={strokeW + 3.2}
                       strokeLinecap="round"
                     />
                     <line
-                      x1={item.sx1}
-                      y1={item.sy - tickHalfH}
-                      x2={item.sx1}
-                      y2={item.sy + tickHalfH}
+                      x1={t1xA}
+                      y1={t1yA}
+                      x2={t1xB}
+                      y2={t1yB}
                       stroke={item.color}
                       strokeWidth={strokeW * 0.88}
                       strokeLinecap="round"
                     />
 
                     <line
-                      x1={item.sx2}
-                      y1={item.sy - tickHalfH}
-                      x2={item.sx2}
-                      y2={item.sy + tickHalfH}
+                      x1={t2xA}
+                      y1={t2yA}
+                      x2={t2xB}
+                      y2={t2yB}
                       stroke="rgba(11, 11, 13, 0.88)"
-                      strokeWidth={strokeW + 3.5}
+                      strokeWidth={strokeW + 3.2}
                       strokeLinecap="round"
                     />
                     <line
-                      x1={item.sx2}
-                      y1={item.sy - tickHalfH}
-                      x2={item.sx2}
-                      y2={item.sy + tickHalfH}
+                      x1={t2xA}
+                      y1={t2yA}
+                      x2={t2xB}
+                      y2={t2yB}
                       stroke={item.color}
                       strokeWidth={strokeW * 0.88}
                       strokeLinecap="round"
                     />
 
-                    {/* Clickable hit target to highlight a circumference */}
-                    {onSelectTrace && (
+                    {/* Clickable hit target to highlight a circumference (when not dragging) */}
+                    {onSelectTrace && !editable && (
                       <line
                         x1={item.sx1}
-                        y1={item.sy}
+                        y1={item.sy1}
                         x2={item.sx2}
-                        y2={item.sy}
+                        y2={item.sy2}
                         stroke="transparent"
-                        strokeWidth={34}
+                        strokeWidth={32}
                         className="pointer-events-auto cursor-pointer"
                         onClick={(e) => {
                           e.stopPropagation();
@@ -1641,52 +2065,151 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
                       />
                     )}
 
-                    {/* Left & right edge anchor dots */}
-                    <circle
-                      cx={item.sx1}
-                      cy={item.sy}
-                      r={pinR + 2.5}
-                      fill="#0B0B0D"
-                    />
-                    <circle
-                      cx={item.sx1}
-                      cy={item.sy}
-                      r={pinR}
-                      fill={item.color}
-                    />
-                    <circle
-                      cx={item.sx2}
-                      cy={item.sy}
-                      r={pinR + 2.5}
-                      fill="#0B0B0D"
-                    />
-                    <circle
-                      cx={item.sx2}
-                      cy={item.sy}
-                      r={pinR}
-                      fill={item.color}
-                    />
-
                     {/* Leader connector */}
                     <line
                       x1={item.anchorX}
-                      y1={item.sy}
+                      y1={item.anchorY}
                       x2={leaderEndX}
                       y2={item.labelY}
-                      stroke="rgba(11, 11, 13, 0.75)"
-                      strokeWidth={4}
+                      stroke="rgba(11, 11, 13, 0.78)"
+                      strokeWidth={3.8}
                     />
                     <line
                       x1={item.anchorX}
-                      y1={item.sy}
+                      y1={item.anchorY}
                       x2={leaderEndX}
                       y2={item.labelY}
                       stroke={item.color}
-                      strokeWidth={2.2}
+                      strokeWidth={2.1}
                       strokeDasharray="5 4"
                     />
 
-                    {/* Measurement tag box */}
+                    {/* Endpoints: Interactive Circular Drag Handles in Calibration Mode OR Crisp Static Pins */}
+                    {editable ? (
+                      <>
+                        {/* Center vertical/position anchor handle */}
+                        <g
+                          className={`pointer-events-auto touch-none ${
+                            isArm ? "cursor-move" : "cursor-ns-resize"
+                          }`}
+                          onPointerDown={(e) => handleStartDrag(e, item, "mid")}
+                        >
+                          <circle
+                            cx={item.midX}
+                            cy={item.midY}
+                            r={22}
+                            fill="transparent"
+                          />
+                          <circle
+                            cx={item.midX}
+                            cy={item.midY}
+                            r={midHandleR + 2.6}
+                            fill="#0B0B0D"
+                          />
+                          <circle
+                            cx={item.midX}
+                            cy={item.midY}
+                            r={midHandleR}
+                            fill="#FFFFFF"
+                            stroke={item.color}
+                            strokeWidth={3}
+                          />
+                          <circle
+                            cx={item.midX}
+                            cy={item.midY}
+                            r={2.5}
+                            fill={item.color}
+                          />
+                        </g>
+
+                        {/* Endpoint 1 circular drag handle */}
+                        <g
+                          className={`pointer-events-auto touch-none ${
+                            isArm ? "cursor-grab" : "cursor-ew-resize"
+                          }`}
+                          onPointerDown={(e) => handleStartDrag(e, item, "p1")}
+                        >
+                          <circle
+                            cx={item.sx1}
+                            cy={item.sy1}
+                            r={26}
+                            fill="transparent"
+                          />
+                          <circle
+                            cx={item.sx1}
+                            cy={item.sy1}
+                            r={handleR + 3}
+                            fill="rgba(11, 11, 13, 0.9)"
+                          />
+                          <circle
+                            cx={item.sx1}
+                            cy={item.sy1}
+                            r={handleR}
+                            fill={item.color}
+                            stroke="#FFFFFF"
+                            strokeWidth={3.2}
+                          />
+                        </g>
+
+                        {/* Endpoint 2 circular drag handle */}
+                        <g
+                          className={`pointer-events-auto touch-none ${
+                            isArm ? "cursor-grab" : "cursor-ew-resize"
+                          }`}
+                          onPointerDown={(e) => handleStartDrag(e, item, "p2")}
+                        >
+                          <circle
+                            cx={item.sx2}
+                            cy={item.sy2}
+                            r={26}
+                            fill="transparent"
+                          />
+                          <circle
+                            cx={item.sx2}
+                            cy={item.sy2}
+                            r={handleR + 3}
+                            fill="rgba(11, 11, 13, 0.9)"
+                          />
+                          <circle
+                            cx={item.sx2}
+                            cy={item.sy2}
+                            r={handleR}
+                            fill={item.color}
+                            stroke="#FFFFFF"
+                            strokeWidth={3.2}
+                          />
+                        </g>
+                      </>
+                    ) : (
+                      <>
+                        <circle
+                          cx={item.sx1}
+                          cy={item.sy1}
+                          r={pinR + 2.4}
+                          fill="#0B0B0D"
+                        />
+                        <circle
+                          cx={item.sx1}
+                          cy={item.sy1}
+                          r={pinR}
+                          fill={item.color}
+                        />
+                        <circle
+                          cx={item.sx2}
+                          cy={item.sy2}
+                          r={pinR + 2.4}
+                          fill="#0B0B0D"
+                        />
+                        <circle
+                          cx={item.sx2}
+                          cy={item.sy2}
+                          r={pinR}
+                          fill={item.color}
+                        />
+                      </>
+                    )}
+
+                    {/* Dark Measurement Badge with Crisp White cm Text */}
                     <g
                       className={
                         onSelectTrace ? "pointer-events-auto cursor-pointer" : ""
@@ -1706,7 +2229,7 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
                         width={pillW}
                         height={pillH}
                         rx={8}
-                        fill="rgba(11, 11, 13, 0.90)"
+                        fill="rgba(11, 11, 13, 0.92)"
                         stroke={item.color}
                         strokeWidth={isHighlighted ? 3.2 : 2}
                       />
@@ -1733,14 +2256,15 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
 };
 
 /**
- * Renders the progress photo + green ideal weight/posture shadow + circumference traces + footer stamp
- * onto an offscreen canvas and downloads it as a crisp PNG file.
+ * Renders the progress photo + real MediaPipe segmented green silhouette contour +
+ * landmark-anchored circumference traces + footer stamp onto an offscreen canvas and downloads PNG.
  */
 export async function downloadAnnotatedPhotoPng(params: {
   src: string;
   traces?: CircumferenceTraceLine[];
   usingFallbackTraces?: boolean;
   idealConfig?: IdealBodyOverlayConfig;
+  aiMeasurements?: AiBodyMeasurementsEstimate;
   edgeConfig?: EdgeDetectionConfig;
   angleLabel: string;
   weekLabel: string;
@@ -1780,153 +2304,182 @@ export async function downloadAnnotatedPhotoPng(params: {
 
   const angle: PhotoAngle = params.idealConfig?.angle ?? "front";
   const baseTraces = params.traces || [];
-  const detected =
-    baseTraces.length > 0 || (angle === "side" && !params.idealConfig?.sideFacing)
-      ? detectHorizontalBodyWithEdges(
-          img,
-          baseTraces,
-          angle,
-          baseTraces.length > 0,
-          params.edgeConfig
-        )
-      : null;
+  const hybrid = await analyzeBodyWithHybridVision({
+    img,
+    baseTraces,
+    angle,
+    heightCm: params.idealConfig?.heightCm ?? 175,
+    vbW,
+    vbH,
+    aiMeasurements: params.aiMeasurements,
+    edgeConfig: params.edgeConfig,
+  });
 
   const finalTraces =
-    detected && detected.traces.length === baseTraces.length
-      ? detected.traces
-      : baseTraces;
+    hybrid && hybrid.traces.length > 0 ? hybrid.traces : baseTraces;
 
   const resolvedIdealConfig =
     params.idealConfig &&
     params.idealConfig.angle === "side" &&
     !params.idealConfig.sideFacing &&
-    detected?.sideFacing
-      ? { ...params.idealConfig, sideFacing: detected.sideFacing }
+    hybrid?.sideFacing
+      ? { ...params.idealConfig, sideFacing: hybrid.sideFacing }
       : params.idealConfig;
 
-  // Layer 1: Draw Fixed Green Ideal Weight & Posture Silhouette Shadow
+  // Layer 1: Draw Real Segmented Green Contour Shadow (or fallback)
   if (resolvedIdealConfig?.showIdealShadow) {
-    const geo = buildIdealGeometry(finalTraces, resolvedIdealConfig, vbW, vbH);
+    const fallbackGeo = buildIdealGeometry(
+      finalTraces,
+      resolvedIdealConfig,
+      vbW,
+      vbH
+    );
+    const silhouettePath =
+      hybrid?.silhouettePath || fallbackGeo.silhouettePath;
+    const postureLine = hybrid?.silhouettePath
+      ? hybrid.postureLine
+      : fallbackGeo.postureLine;
+    const shoulderBar = hybrid?.silhouettePath
+      ? hybrid.shoulderBar
+      : {
+          x1: fallbackGeo.shoulderBar.x1,
+          y1: fallbackGeo.shoulderBar.y,
+          x2: fallbackGeo.shoulderBar.x2,
+          y2: fallbackGeo.shoulderBar.y,
+        };
+    const hipBar = hybrid?.silhouettePath
+      ? hybrid.hipBar
+      : {
+          x1: fallbackGeo.hipBar.x1,
+          y1: fallbackGeo.hipBar.y,
+          x2: fallbackGeo.hipBar.x2,
+          y2: fallbackGeo.hipBar.y,
+        };
+    const postureNodes = hybrid?.silhouettePath
+      ? hybrid.postureNodes
+      : fallbackGeo.postureNodes;
+
     ctx.save();
     ctx.scale(scaleX, scaleY);
 
-    const path2d = new Path2D(geo.silhouettePath);
-    const grad = ctx.createLinearGradient(0, geo.postureLine.y1, 0, geo.postureLine.y2);
-    grad.addColorStop(0, "rgba(34, 197, 94, 0.25)");
-    grad.addColorStop(0.5, "rgba(16, 185, 129, 0.18)");
-    grad.addColorStop(1, "rgba(16, 185, 129, 0.11)");
+    const path2d = new Path2D(silhouettePath);
+    const grad = ctx.createLinearGradient(0, postureLine.y1, 0, postureLine.y2);
+    grad.addColorStop(0, "rgba(34, 197, 94, 0.24)");
+    grad.addColorStop(0.5, "rgba(16, 185, 129, 0.16)");
+    grad.addColorStop(1, "rgba(16, 185, 129, 0.10)");
     ctx.fillStyle = grad;
     ctx.fill(path2d);
 
     ctx.strokeStyle = "rgba(5, 46, 22, 0.72)";
-    ctx.lineWidth = 8.5;
+    ctx.lineWidth = 8;
     ctx.lineJoin = "round";
     ctx.stroke(path2d);
 
     ctx.strokeStyle = "#22C55E";
-    ctx.lineWidth = 4;
+    ctx.lineWidth = 3.8;
     ctx.setLineDash([16, 10]);
     ctx.lineCap = "round";
     ctx.stroke(path2d);
 
     ctx.beginPath();
-    ctx.moveTo(geo.postureLine.x, geo.postureLine.y1);
-    ctx.lineTo(geo.postureLine.x, geo.postureLine.y2);
+    ctx.moveTo(postureLine.x, postureLine.y1);
+    ctx.lineTo(postureLine.x, postureLine.y2);
     ctx.strokeStyle = "#34D399";
-    ctx.lineWidth = 2.6;
+    ctx.lineWidth = 2.4;
     ctx.setLineDash([10, 8]);
     ctx.stroke();
 
-    for (const bar of [geo.shoulderBar, geo.hipBar]) {
+    for (const bar of [shoulderBar, hipBar]) {
       ctx.beginPath();
-      ctx.moveTo(bar.x1, bar.y);
-      ctx.lineTo(bar.x2, bar.y);
+      ctx.moveTo(bar.x1, bar.y1);
+      ctx.lineTo(bar.x2, bar.y2);
       ctx.strokeStyle = "#34D399";
-      ctx.lineWidth = 2.2;
+      ctx.lineWidth = 2.1;
       ctx.setLineDash([6, 6]);
       ctx.stroke();
     }
 
     ctx.setLineDash([]);
-    for (const node of geo.postureNodes) {
+    for (const node of postureNodes) {
       ctx.beginPath();
-      ctx.arc(node.x, node.y, 7.5, 0, Math.PI * 2);
+      ctx.arc(node.x, node.y, 7, 0, Math.PI * 2);
       ctx.fillStyle = "rgba(5, 46, 22, 0.85)";
       ctx.fill();
       ctx.beginPath();
-      ctx.arc(node.x, node.y, 4.5, 0, Math.PI * 2);
+      ctx.arc(node.x, node.y, 4.2, 0, Math.PI * 2);
       ctx.fillStyle = "#4ADE80";
       ctx.fill();
     }
 
-    for (const cue of geo.directionCues) {
-      const p = new Path2D(renderChevronPath(cue.x, cue.y, cue.dir, 13));
-      ctx.strokeStyle = "rgba(5, 46, 22, 0.85)";
-      ctx.lineWidth = 6.5;
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
-      ctx.stroke(p);
-
-      ctx.strokeStyle = "#4ADE80";
-      ctx.lineWidth = 3.4;
-      ctx.stroke(p);
-    }
-
-    const fs = 20;
+    const fs = 19;
     ctx.font = `700 ${fs}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-    const boxW = Math.min(vbW - 36, Math.max(190, ctx.measureText(geo.badgeText).width + 46));
-    const boxH = 34;
+    const boxW = Math.min(
+      vbW - 36,
+      Math.max(186, ctx.measureText(fallbackGeo.badgeText).width + 46)
+    );
+    const boxH = 33;
     ctx.fillStyle = "rgba(5, 46, 22, 0.88)";
     ctx.strokeStyle = "#22C55E";
     ctx.lineWidth = 2.2;
     ctx.beginPath();
-    ctx.roundRect(18, 16, boxW, boxH, 10);
+    ctx.roundRect(16, 14, boxW, boxH, 10);
     ctx.fill();
     ctx.stroke();
 
     ctx.beginPath();
-    ctx.arc(36, 16 + boxH / 2, 5, 0, Math.PI * 2);
+    ctx.arc(33, 14 + boxH / 2, 4.8, 0, Math.PI * 2);
     ctx.fillStyle = "#4ADE80";
     ctx.fill();
 
     ctx.fillStyle = "#DCFCE7";
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
-    ctx.fillText(geo.badgeText, 50, 16 + boxH / 2 + 1);
+    ctx.fillText(fallbackGeo.badgeText, 46, 14 + boxH / 2 + 1);
 
     ctx.restore();
   }
 
-  // Layer 2: Draw Straight Horizontal Measurement Caliper Traces
+  // Layer 2: Draw Landmark-Anchored Circumference Traces (including perpendicular arms)
   const layout = computeTraceLayout(finalTraces, vbW, vbH, false);
   for (const item of layout) {
     const sx1 = item.sx1 * scaleX;
+    const sy1 = item.sy1 * scaleY;
     const sx2 = item.sx2 * scaleX;
-    const sy = item.sy * scaleY;
+    const sy2 = item.sy2 * scaleY;
     const labelX = item.labelX * scaleX;
     const labelY = item.labelY * scaleY;
     const anchorX = item.anchorX * scaleX;
-    const tickH = Math.max(7, w * 0.011);
+    const anchorY = item.anchorY * scaleY;
+    const tickLen = Math.max(7, w * 0.011);
+
+    const dx = sx2 - sx1;
+    const dy = sy2 - sy1;
+    const len = Math.max(1, Math.hypot(dx, dy));
+    const nx = (-dy / len) * tickLen;
+    const ny = (dx / len) * tickLen;
 
     ctx.save();
     ctx.lineCap = "round";
-    // Horizontal caliper bar
     ctx.beginPath();
-    ctx.moveTo(sx1, sy);
-    ctx.lineTo(sx2, sy);
+    ctx.moveTo(sx1, sy1);
+    ctx.lineTo(sx2, sy2);
     ctx.strokeStyle = "rgba(11, 11, 13, 0.88)";
     ctx.lineWidth = Math.max(5, w * 0.008);
     ctx.stroke();
 
     ctx.strokeStyle = item.color;
     ctx.lineWidth = Math.max(2.8, w * 0.0044);
+    ctx.setLineDash([8, 5]);
     ctx.stroke();
+    ctx.setLineDash([]);
 
-    // Vertical end-ticks marking real horizontal body edges
-    for (const px of [sx1, sx2]) {
+    for (const [px, py] of [
+      [sx1, sy1],
+      [sx2, sy2],
+    ]) {
       ctx.beginPath();
-      ctx.moveTo(px, sy - tickH);
-      ctx.lineTo(px, sy + tickH);
+      ctx.moveTo(px - nx, py - ny);
+      ctx.lineTo(px + nx, py + ny);
       ctx.strokeStyle = "rgba(11, 11, 13, 0.88)";
       ctx.lineWidth = Math.max(4.5, w * 0.0072);
       ctx.stroke();
@@ -1938,31 +2491,34 @@ export async function downloadAnnotatedPhotoPng(params: {
     ctx.restore();
 
     const pinR = Math.max(3.5, w * 0.0052);
-    for (const px of [sx1, sx2]) {
+    for (const [px, py] of [
+      [sx1, sy1],
+      [sx2, sy2],
+    ]) {
       ctx.beginPath();
-      ctx.arc(px, sy, pinR + 1.8, 0, Math.PI * 2);
+      ctx.arc(px, py, pinR + 1.8, 0, Math.PI * 2);
       ctx.fillStyle = "#0B0B0D";
       ctx.fill();
       ctx.beginPath();
-      ctx.arc(px, sy, pinR, 0, Math.PI * 2);
+      ctx.arc(px, py, pinR, 0, Math.PI * 2);
       ctx.fillStyle = item.color;
       ctx.fill();
     }
 
-    const fontSize = Math.round(Math.max(13, w * 0.021));
+    const fontSize = Math.round(Math.max(13, w * 0.02));
     ctx.font = `700 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
     const tagText = `${item.trace.label} ${item.trace.cm.toFixed(1)}cm`;
     const textW = ctx.measureText(tagText).width;
     const pillPadX = Math.round(fontSize * 0.55);
     const pillW = textW + pillPadX * 2;
-    const pillH = Math.round(fontSize * 1.55);
+    const pillH = Math.round(fontSize * 1.52);
     const pillX = item.labelSide === "left" ? labelX : labelX - pillW;
     const pillY = labelY - pillH / 2;
     const leaderEndX = item.labelSide === "left" ? pillX + pillW : pillX;
 
     ctx.save();
     ctx.beginPath();
-    ctx.moveTo(anchorX, sy);
+    ctx.moveTo(anchorX, anchorY);
     ctx.lineTo(leaderEndX, labelY);
     ctx.strokeStyle = "rgba(11, 11, 13, 0.78)";
     ctx.lineWidth = Math.max(3, w * 0.004);

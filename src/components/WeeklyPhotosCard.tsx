@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   Cloud,
   Columns2,
+  Crosshair,
   Download,
   Expand,
   Eye,
@@ -229,16 +230,22 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
   );
   const [isDownloadingPng, setIsDownloadingPng] = useState(false);
 
-  // Adjustable Sobel + Gaussian edge detection state (persisted in localStorage)
+  // Adjustable MediaPipe segmentation threshold & edge refinement state (persisted in localStorage)
   const [edgeConfig, setEdgeConfig] = useState<EdgeDetectionConfig>(() =>
     loadEdgeDetectionConfig()
   );
   const [showEdgeControls, setShowEdgeControls] = useState(false);
+  const [isCalibratingHandles, setIsCalibratingHandles] = useState(false);
   const [angleEdgeMeta, setAngleEdgeMeta] = useState<
     Partial<
       Record<
         PhotoAngle,
-        { confidencePct: number; snappedCount: number; totalTraces: number }
+        {
+          confidencePct: number;
+          snappedCount: number;
+          totalTraces: number;
+          engine?: "mediapipe" | "sobel-fallback";
+        }
       >
     >
   >({});
@@ -1129,6 +1136,115 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
     );
   };
 
+  const handleUpdateAngleTraces = (
+    angle: PhotoAngle,
+    updatedTraces: CircumferenceTraceLine[]
+  ) => {
+    if (!activeRecord?.aiMeasurements) return;
+    const current = activeRecord.aiMeasurements;
+
+    // Collect recalculated cm values from the dragged traces
+    const updatedByKey = new Map<CircumferenceKey, number>();
+    const calfManualValues: number[] = [];
+    const calfAllValues: number[] = [];
+
+    for (const tr of updatedTraces) {
+      if (tr.key === "calfCm") {
+        calfAllValues.push(tr.cm);
+        if (tr.manual) calfManualValues.push(tr.cm);
+      } else if (tr.manual) {
+        updatedByKey.set(tr.key, tr.cm);
+      }
+    }
+    if (calfManualValues.length > 0) {
+      const avg =
+        calfManualValues.reduce((a, b) => a + b, 0) / calfManualValues.length;
+      updatedByKey.set("calfCm", Number(avg.toFixed(1)));
+    } else if (calfAllValues.length > 0 && !current.calfCm) {
+      const avg =
+        calfAllValues.reduce((a, b) => a + b, 0) / calfAllValues.length;
+      updatedByKey.set("calfCm", Number(avg.toFixed(1)));
+    }
+
+    const nextMeasures: AiBodyMeasurementsEstimate = {
+      ...current,
+    };
+    updatedByKey.forEach((val, key) => {
+      nextMeasures[key] = val;
+    });
+
+    // Keep derived ratios & symmetries in sync in real time
+    if (nextMeasures.hipCm > 0) {
+      nextMeasures.waistToHipRatio = Number(
+        (nextMeasures.waistCm / nextMeasures.hipCm).toFixed(2)
+      );
+    }
+    if (profile.heightCm > 0) {
+      const wth = Number((nextMeasures.waistCm / profile.heightCm).toFixed(2));
+      nextMeasures.waistToHeightRatio = wth;
+      nextMeasures.waistToHeightStatus =
+        wth < 0.48 ? "Excelente" : wth <= 0.53 ? "Saudável" : "Atenção";
+    }
+    nextMeasures.armSymmetryDiffCm = Number(
+      Math.abs(nextMeasures.armRightCm - nextMeasures.armLeftCm).toFixed(1)
+    );
+    nextMeasures.thighSymmetryDiffCm = Number(
+      Math.abs(nextMeasures.thighRightCm - nextMeasures.thighLeftCm).toFixed(1)
+    );
+
+    const syncOtherAngle = (list?: CircumferenceTraceLine[]) =>
+      list?.map((t) =>
+        !t.manual && updatedByKey.has(t.key)
+          ? { ...t, cm: updatedByKey.get(t.key)! }
+          : t
+      );
+
+    const prevOverlays = current.overlays || {};
+    nextMeasures.overlays = {
+      front:
+        angle === "front" ? updatedTraces : syncOtherAngle(prevOverlays.front),
+      side:
+        angle === "side" ? updatedTraces : syncOtherAngle(prevOverlays.side),
+      back:
+        angle === "back" ? updatedTraces : syncOtherAngle(prevOverlays.back),
+    };
+    nextMeasures.savedToEvolutionDate = undefined;
+
+    const updatedRecord: WeeklyPhotoRecord = {
+      ...activeRecord,
+      aiMeasurements: nextMeasures,
+      updatedAt: new Date().toISOString(),
+    };
+    void persistUpdatedRecord(updatedRecord, { debounceCloud: true });
+  };
+
+  const handleResetAngleCalibration = (angle: PhotoAngle) => {
+    if (!activeRecord?.aiMeasurements) return;
+    const current = activeRecord.aiMeasurements;
+    const prevList = current.overlays?.[angle];
+    const clearedList = prevList?.map((t) => {
+      const copy = { ...t };
+      delete copy.manual;
+      return copy;
+    });
+    const updatedRecord: WeeklyPhotoRecord = {
+      ...activeRecord,
+      aiMeasurements: {
+        ...current,
+        overlays: {
+          ...(current.overlays || {}),
+          [angle]: clearedList && clearedList.length > 0 ? clearedList : undefined,
+        },
+      },
+      updatedAt: new Date().toISOString(),
+    };
+    void persistUpdatedRecord(updatedRecord, { debounceCloud: true });
+    onToast(
+      "Alinhamento automático MediaPipe restaurado para este ângulo.",
+      "info"
+    );
+  };
+
   const handleDownloadLightboxPng = async () => {
     if (!lightboxAngle || !activeRecord?.photos[lightboxAngle] || isDownloadingPng) {
       return;
@@ -1145,6 +1261,7 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
         traces,
         usingFallbackTraces: isAngleUsingFallback(activeRecord, lightboxAngle),
         idealConfig: buildIdealConfig(lightboxAngle, activeRecord.weightKg),
+        aiMeasurements: activeRecord.aiMeasurements,
         edgeConfig: { ...edgeConfig, showEdgeMap: false },
         angleLabel,
         weekLabel: activeRecord.weekLabel,
@@ -1156,7 +1273,7 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
           : undefined,
       });
       onToast(
-        "Foto com sombra verde ideal e traços de circunferência baixada em PNG!",
+        "Foto com contorno segmentado verde e traços de circunferência baixada em PNG!",
         "success"
       );
     } catch {
@@ -1598,6 +1715,7 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                               compareAngle,
                               rec.weightKg
                             )}
+                            aiMeasurements={rec.aiMeasurements}
                             edgeConfig={edgeConfig}
                             highlightedKey={highlightedKey}
                             onSelectTrace={(key) =>
@@ -1883,22 +2001,44 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                 </button>
 
                 {activeOverlayCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setShowTraces((prev) => !prev)}
-                    className={`min-h-[32px] px-3 py-1 rounded-lg text-xs font-bold border inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                      showTraces
-                        ? "bg-[#0F172A] dark:bg-white text-white dark:text-[#0F172A] border-[#0F172A] dark:border-white"
-                        : "bg-white dark:bg-[#151518] text-[#475569] dark:text-[#A1A1AA] border-[#E2E8F0] dark:border-[#26262B]"
-                    }`}
-                  >
-                    {showTraces ? (
-                      <Eye className="w-3.5 h-3.5" />
-                    ) : (
-                      <EyeOff className="w-3.5 h-3.5" />
-                    )}
-                    <span>Traços na foto: {showTraces ? "ON" : "OFF"}</span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setShowTraces((prev) => !prev)}
+                      className={`min-h-[32px] px-3 py-1 rounded-lg text-xs font-bold border inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                        showTraces
+                          ? "bg-[#0F172A] dark:bg-white text-white dark:text-[#0F172A] border-[#0F172A] dark:border-white"
+                          : "bg-white dark:bg-[#151518] text-[#475569] dark:text-[#A1A1AA] border-[#E2E8F0] dark:border-[#26262B]"
+                      }`}
+                    >
+                      {showTraces ? (
+                        <Eye className="w-3.5 h-3.5" />
+                      ) : (
+                        <EyeOff className="w-3.5 h-3.5" />
+                      )}
+                      <span>Traços na foto: {showTraces ? "ON" : "OFF"}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsCalibratingHandles((prev) => !prev);
+                        if (!showTraces) setShowTraces(true);
+                      }}
+                      className={`min-h-[32px] px-3 py-1 rounded-lg text-xs font-bold border inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                        isCalibratingHandles
+                          ? "bg-amber-500 text-white border-amber-500"
+                          : "bg-white dark:bg-[#151518] text-[#0F172A] dark:text-white border-[#E2E8F0] dark:border-[#26262B] hover:border-amber-500"
+                      }`}
+                    >
+                      <Crosshair className="w-3.5 h-3.5" />
+                      <span>
+                        {isCalibratingHandles
+                          ? "Calibração: ON"
+                          : "Calibrar Pontos"}
+                      </span>
+                    </button>
+                  </>
                 )}
 
                 <button
@@ -1918,7 +2058,7 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
             </div>
           )}
 
-          {/* Adjustable Sobel + Gaussian Edge Detection Calibration Panel */}
+          {/* MediaPipe Pose + Segmentation Threshold Calibration Panel */}
           {activePhotoCount > 0 && showEdgeControls && (
             <div className="rounded-xl bg-[#F8FAFC] dark:bg-[#111114] border border-[#E2E8F0] dark:border-[#26262B] p-4 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#E2E8F0] dark:border-[#26262B]">
@@ -1926,18 +2066,18 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                   <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                     <h3 className="text-xs sm:text-sm font-bold text-[#0F172A] dark:text-white flex items-center gap-1.5">
                       <SlidersHorizontal className="w-4 h-4 text-[#FF6B00] shrink-0" />
-                      <span>Detecção de Bordas Ajustável (Sobel + Gaussiano)</span>
+                      <span>Segmentação Corporal & Sensibilidade de Borda</span>
                     </h3>
                     {edgeAlignmentSummary && (
                       <span className="font-mono text-[11px] font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
-                        · Encaixe {edgeAlignmentSummary.avgConfidence}% (
+                        · Precisão {edgeAlignmentSummary.avgConfidence}% (
                         {edgeAlignmentSummary.snapped}/{edgeAlignmentSummary.total}{" "}
                         traços)
                       </span>
                     )}
                   </div>
                   <p className="text-[11px] text-[#64748B] dark:text-[#A1A1AA]">
-                    Calibre a leitura dos contornos corporais em tempo real para eliminar sombras de parede, azulejos ou erro de sobreposição.
+                    Isolamento da silhueta por Pose Landmarker + Image Segmenter. Ajuste o limiar em fotos com contraluz ou clique em &ldquo;Calibrar Pontos&rdquo; para arrastar as extremidades direto na pele.
                   </p>
                 </div>
 
@@ -2179,7 +2319,12 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                           slot.key,
                           activeRecord.weightKg
                         )}
+                        aiMeasurements={activeRecord.aiMeasurements}
                         edgeConfig={edgeConfig}
+                        editable={isCalibratingHandles && showTraces}
+                        onTracesChange={(updated) =>
+                          handleUpdateAngleTraces(slot.key, updated)
+                        }
                         onDetectionMeta={(meta) => {
                           setAngleEdgeMeta((prev) => {
                             const cur = prev[slot.key];
@@ -2187,7 +2332,8 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                               cur &&
                               cur.confidencePct === meta.confidencePct &&
                               cur.snappedCount === meta.snappedCount &&
-                              cur.totalTraces === meta.totalTraces
+                              cur.totalTraces === meta.totalTraces &&
+                              cur.engine === meta.engine
                             ) {
                               return prev;
                             }
@@ -2981,7 +3127,15 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                   lightboxAngle,
                   activeRecord.weightKg
                 )}
+                aiMeasurements={activeRecord.aiMeasurements}
                 edgeConfig={edgeConfig}
+                editable={
+                  showTraces &&
+                  getTracesForAngle(activeRecord, lightboxAngle).length > 0
+                }
+                onTracesChange={(updated) =>
+                  handleUpdateAngleTraces(lightboxAngle, updated)
+                }
                 highlightedKey={highlightedKey}
                 onSelectTrace={(key) =>
                   setHighlightedKey((prev) => (prev === key ? null : key))
@@ -2990,63 +3144,71 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
               />
             </div>
 
-            {/* Compact Live Edge Calibration Strip inside Lightbox */}
-            <div className="px-4 py-2.5 border-t border-[#26262B] bg-[#111114] grid grid-cols-1 sm:grid-cols-3 gap-3 text-[11px] text-[#D4D4D8]">
-              <label className="flex items-center gap-2">
-                <span className="whitespace-nowrap font-semibold">Sensib.</span>
-                <input
-                  type="range"
-                  min={15}
-                  max={95}
-                  step={1}
-                  value={edgeConfig.sensitivity}
-                  onChange={(e) =>
-                    updateEdgeConfig({ sensitivity: Number(e.target.value) })
-                  }
-                  className="w-full accent-[#FF6B00] cursor-pointer"
-                />
-                <span className="font-mono font-bold tabular-nums text-[#FF6B00] w-8 text-right">
-                  {edgeConfig.sensitivity}%
-                </span>
-              </label>
+            {/* Discrete Edge Sensitivity / Threshold Slider + Manual Calibration Helper inside Lightbox */}
+            <div className="px-4 py-2.5 border-t border-[#26262B] bg-[#111114] space-y-2 text-[11px] text-[#D4D4D8]">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <label className="flex items-center gap-2.5 flex-1 min-w-[220px]">
+                  <span className="whitespace-nowrap font-semibold text-white">
+                    Sensibilidade de Borda / Limiar
+                  </span>
+                  <input
+                    type="range"
+                    min={15}
+                    max={95}
+                    step={1}
+                    aria-label="Sensibilidade de Borda e Limiar da máscara verde"
+                    value={edgeConfig.sensitivity}
+                    onChange={(e) =>
+                      updateEdgeConfig({ sensitivity: Number(e.target.value) })
+                    }
+                    className="w-full accent-[#22C55E] cursor-pointer"
+                  />
+                  <span className="font-mono font-bold tabular-nums text-emerald-400 w-9 text-right">
+                    {edgeConfig.sensitivity}%
+                  </span>
+                </label>
 
-              <label className="flex items-center gap-2">
-                <span className="whitespace-nowrap font-semibold">Filtro</span>
-                <input
-                  type="range"
-                  min={0}
-                  max={4}
-                  step={1}
-                  value={edgeConfig.smoothing}
-                  onChange={(e) =>
-                    updateEdgeConfig({ smoothing: Number(e.target.value) })
-                  }
-                  className="w-full accent-[#FF6B00] cursor-pointer"
-                />
-                <span className="font-mono font-bold tabular-nums text-[#FF6B00] w-6 text-right">
-                  {edgeConfig.smoothing}
-                </span>
-              </label>
+                <label className="flex items-center gap-2 w-36 shrink-0">
+                  <span className="whitespace-nowrap text-[#A1A1AA]">
+                    Suaviz.
+                  </span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={4}
+                    step={1}
+                    aria-label="Suavização do contorno da máscara"
+                    value={edgeConfig.smoothing}
+                    onChange={(e) =>
+                      updateEdgeConfig({ smoothing: Number(e.target.value) })
+                    }
+                    className="w-full accent-[#FF6B00] cursor-pointer"
+                  />
+                  <span className="font-mono font-bold tabular-nums text-[#FF6B00] w-4 text-right">
+                    {edgeConfig.smoothing}
+                  </span>
+                </label>
 
-              <label className="flex items-center gap-2">
-                <span className="whitespace-nowrap font-semibold">Margem</span>
-                <input
-                  type="range"
-                  min={-12}
-                  max={12}
-                  step={1}
-                  value={edgeConfig.marginBias}
-                  onChange={(e) =>
-                    updateEdgeConfig({ marginBias: Number(e.target.value) })
-                  }
-                  className="w-full accent-[#FF6B00] cursor-pointer"
-                />
-                <span className="font-mono font-bold tabular-nums text-[#FF6B00] w-7 text-right">
-                  {edgeConfig.marginBias > 0
-                    ? `+${edgeConfig.marginBias}`
-                    : edgeConfig.marginBias}
-                </span>
-              </label>
+                {getTracesForAngle(activeRecord, lightboxAngle).some(
+                  (t) => t.manual
+                ) && (
+                  <button
+                    type="button"
+                    onClick={() => handleResetAngleCalibration(lightboxAngle)}
+                    className="min-h-[28px] px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <RotateCcw className="w-3 h-3 text-[#FF6B00]" />
+                    <span>Resetar pontos</span>
+                  </button>
+                )}
+              </div>
+
+              {showTraces &&
+                getTracesForAngle(activeRecord, lightboxAngle).length > 0 && (
+                  <p className="text-[11px] text-[#A1A1AA]">
+                    Arraste as alças circulares nas pontas ou no centro de qualquer linha para encostar exatamente na pele — o valor em cm recalcula em tempo real pela sua altura ({profile.heightCm} cm).
+                  </p>
+                )}
             </div>
 
             <div className="px-4 py-3 border-t border-[#26262B] flex items-center justify-center gap-2">

@@ -13,12 +13,16 @@ export type CircumferenceKey =
   | "calfCm";
 
 export interface CircumferenceTraceLine {
+  id?: string; // Optional unique trace id (e.g. calfRight / calfLeft)
   key: CircumferenceKey;
   label: string;
   cm: number;
   x1: number; // 0..1000 normalized X start on image
   x2: number; // 0..1000 normalized X end on image
   y: number; // 0..1000 normalized Y position on image
+  y1?: number; // Optional 0..1000 start Y (for perpendicular angled arm lines)
+  y2?: number; // Optional 0..1000 end Y (for perpendicular angled arm lines)
+  manual?: boolean; // True when user manually fine-tuned this trace via drag handles
 }
 
 export interface PhotoTraceOverlays {

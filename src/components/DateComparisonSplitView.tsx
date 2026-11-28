@@ -473,6 +473,7 @@ export const DateComparisonSplitView: React.FC<DateComparisonSplitViewProps> = (
                     usingFallbackTraces={afterUsingFallback}
                     showTraces={showTraces}
                     idealConfig={afterIdealConfig}
+                    aiMeasurements={afterRecord.aiMeasurements}
                     edgeConfig={edgeConfig}
                     highlightedKey={highlightedKey}
                     compact
@@ -493,6 +494,7 @@ export const DateComparisonSplitView: React.FC<DateComparisonSplitViewProps> = (
                     usingFallbackTraces={beforeUsingFallback}
                     showTraces={showTraces}
                     idealConfig={beforeIdealConfig}
+                    aiMeasurements={beforeRecord.aiMeasurements}
                     edgeConfig={edgeConfig}
                     highlightedKey={highlightedKey}
                     compact
