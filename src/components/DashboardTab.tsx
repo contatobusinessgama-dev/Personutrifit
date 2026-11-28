@@ -455,42 +455,42 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
               alt="Estúdio de musculação e alta performance Personal Nutri Fit"
               referrerPolicy="no-referrer"
               onError={() => setHeroImgError(true)}
-              className="absolute inset-0 w-full h-full object-cover object-[72%_center] transition-transform duration-700 ease-out group-hover:scale-[1.03]"
+              className="absolute inset-0 w-full h-full object-cover object-[72%_center] brightness-[1.18] contrast-[1.04] transition-transform duration-700 ease-out group-hover:scale-[1.03]"
             />
           ) : (
             <div className="absolute inset-0 bg-gradient-to-br from-[#1C1C21] via-[#151518] to-[#0B0B0D]" />
           )}
 
-          {/* Directional editorial scrim: preserves crisp text contrast on the left while letting architectural gym lighting shine on the right */}
+          {/* Lighter editorial scrim: lets the gym photography shine brightly while maintaining crisp text legibility on the left */}
           <div
             aria-hidden="true"
-            className="absolute inset-0 bg-gradient-to-r from-[#0B0B0D]/92 via-[#0B0B0D]/68 to-[#0B0B0D]/15"
+            className="absolute inset-0 bg-gradient-to-r from-[#0B0B0D]/64 via-[#0B0B0D]/26 to-transparent"
           />
           <div
             aria-hidden="true"
-            className="absolute inset-0 bg-gradient-to-t from-[#0B0B0D]/90 via-[#0B0B0D]/25 to-transparent"
+            className="absolute inset-0 bg-gradient-to-t from-[#0B0B0D]/60 via-transparent to-transparent"
           />
 
           <div className="relative z-10 p-6 sm:p-7 flex flex-col justify-end gap-5">
             <div>
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#D4D4D8]">
-                <span className="text-[#FF6B00] font-semibold">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-white/95 drop-shadow-[0_1px_2px_rgba(0,0,0,0.8)]">
+                <span className="text-[#FF8A33] font-bold">
                   Seu treino de hoje
                 </span>
                 <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums">
+                <span className="font-mono tabular-nums font-semibold">
                   {targetExerciseCount} exercícios
                 </span>
                 <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums">
+                <span className="font-mono tabular-nums font-semibold">
                   ~{activeCombo.durationMin} min
                 </span>
               </div>
 
-              <h2 className="mt-2 text-2xl sm:text-3xl font-extrabold text-white tracking-tight text-balance">
+              <h2 className="mt-2 text-2xl sm:text-3xl font-extrabold text-white tracking-tight text-balance drop-shadow-[0_2px_6px_rgba(0,0,0,0.65)]">
                 {activeCombo.title}
               </h2>
-              <p className="mt-1 text-sm text-[#D4D4D8] max-w-xl leading-relaxed">
+              <p className="mt-1 text-sm text-white/95 max-w-xl leading-relaxed drop-shadow-[0_1px_4px_rgba(0,0,0,0.75)]">
                 {activeCombo.subtitle}
               </p>
             </div>

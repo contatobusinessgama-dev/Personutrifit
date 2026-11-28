@@ -344,12 +344,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               aria-hidden="true"
               referrerPolicy="no-referrer"
               onError={() => setHeroImgErr(true)}
-              className="pointer-events-none absolute inset-0 w-full h-full object-cover object-[70%_center] opacity-[0.13] dark:opacity-[0.34]"
+              className="pointer-events-none absolute inset-0 w-full h-full object-cover object-[70%_center] brightness-[1.12] opacity-[0.36] dark:opacity-[0.58]"
             />
           )}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#F8FAFC]/80 via-[#F8FAFC]/88 to-[#F8FAFC] dark:from-[#0B0B0D]/68 dark:via-[#0B0B0D]/78 dark:to-[#0B0B0D]"
+            className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#F8FAFC]/52 via-[#F8FAFC]/68 to-[#F8FAFC] dark:from-[#0B0B0D]/42 dark:via-[#0B0B0D]/58 dark:to-[#0B0B0D]"
           />
           <div
             aria-hidden="true"
@@ -892,7 +892,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   )}
                   <div
                     aria-hidden="true"
-                    className="absolute inset-0 bg-gradient-to-t from-[#0B0B0D]/90 via-[#0B0B0D]/55 to-transparent"
+                    className="absolute inset-0 bg-gradient-to-t from-[#0B0B0D]/62 via-[#0B0B0D]/20 to-transparent"
                   />
                   <div className="absolute bottom-3 left-6 right-6 flex items-center justify-between">
                     <div className="flex items-center gap-2.5">

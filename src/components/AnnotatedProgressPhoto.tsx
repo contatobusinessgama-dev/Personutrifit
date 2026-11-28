@@ -82,53 +82,41 @@ function normalizeText(raw: string): string {
     .replace(/[\u0300-\u036f]/g, "");
 }
 
-/**
- * Transforms an array of normalized (0..1000) circumference trace lines
- * around their collective center so users can shift or scale overlays 100% onto their photo.
- */
-export function transformTraceLines(
-  traces: CircumferenceTraceLine[],
-  transform: { dx?: number; dy?: number; scaleX?: number; scaleY?: number }
-): CircumferenceTraceLine[] {
-  if (!traces.length) return [];
-  const dx = transform.dx ?? 0;
-  const dy = transform.dy ?? 0;
-  const scaleX = transform.scaleX ?? 1;
-  const scaleY = transform.scaleY ?? 1;
+interface DetectedHorizontalBody {
+  traces: CircumferenceTraceLine[];
+  sideFacing?: "left" | "right";
+}
 
-  const minX = Math.min(...traces.map((t) => t.x1));
-  const maxX = Math.max(...traces.map((t) => t.x2));
-  const minY = Math.min(...traces.map((t) => t.y));
-  const maxY = Math.max(...traces.map((t) => t.y));
-  const centerX = (minX + maxX) / 2;
-  const centerY = (minY + maxY) / 2;
-
-  return traces.map((t) => {
-    const nx1 = clamp(Math.round(centerX + (t.x1 - centerX) * scaleX + dx), 20, 960);
-    const nx2 = clamp(Math.round(centerX + (t.x2 - centerX) * scaleX + dx), 45, 980);
-    const left = Math.min(nx1, nx2);
-    const right = Math.max(left + 26, Math.max(nx1, nx2));
-    const ny = clamp(Math.round(centerY + (t.y - centerY) * scaleY + dy), 40, 960);
-    return {
-      ...t,
-      x1: left,
-      x2: Math.min(980, right),
-      y: ny,
-    };
-  });
+function rgbDist(
+  r1: number,
+  g1: number,
+  b1: number,
+  r2: number,
+  g2: number,
+  b2: number
+): number {
+  const dr = r1 - r2;
+  const dg = g1 - g2;
+  const db = b1 - b2;
+  return Math.sqrt(dr * dr + dg * dg + db * db);
 }
 
 /**
- * Lightweight client-side foreground detector for older photos that lack AI overlay coordinates.
- * Estimates the person's horizontal center (0..1000) and torso width from edge-background contrast
- * so even fallback traces automatically snap onto the real person instead of hardcoded x=500.
+ * Per-row background-aware horizontal body edge detector.
+ * Samples left-margin and right-margin background colors independently per row
+ * (so bright windows on one side and tiled walls on the other are both cleanly rejected),
+ * measures the real horizontal left/right body edges at each circumference height,
+ * and infers side-profile facing direction automatically.
  */
-function estimateBodyHorizontalBoundsFromImage(
-  img: HTMLImageElement
-): { centerX: number; halfWidth: number } | null {
+function detectHorizontalBodyFromImage(
+  img: HTMLImageElement,
+  baseTraces: CircumferenceTraceLine[],
+  angle: PhotoAngle,
+  measureTraces: boolean
+): DetectedHorizontalBody | null {
   try {
-    const w = 64;
-    const h = 84;
+    const w = 96;
+    const h = 128;
     const canvas = document.createElement("canvas");
     canvas.width = w;
     canvas.height = h;
@@ -137,99 +125,314 @@ function estimateBodyHorizontalBoundsFromImage(
     ctx.drawImage(img, 0, 0, w, h);
     const data = ctx.getImageData(0, 0, w, h).data;
 
-    // Sample average background RGB from left/right outer strips (columns 0..3 and w-4..w-1)
-    let bgR = 0;
-    let bgG = 0;
-    let bgB = 0;
-    let bgCount = 0;
-    for (let y = Math.floor(h * 0.14); y < Math.floor(h * 0.85); y++) {
-      for (const x of [0, 1, 2, w - 3, w - 2, w - 1]) {
-        const idx = (y * w + x) * 4;
-        bgR += data[idx];
-        bgG += data[idx + 1];
-        bgB += data[idx + 2];
-        bgCount++;
+    // 1. Compute per-row foreground score using separate left & right background strips
+    const fgScore = new Float32Array(w * h);
+    const leftStripCols = [0, 1, 2, 3, 4];
+    const rightStripCols = [w - 5, w - 4, w - 3, w - 2, w - 1];
+
+    for (let y = 0; y < h; y++) {
+      let lR = 0,
+        lG = 0,
+        lB = 0,
+        lN = 0;
+      let rR = 0,
+        rG = 0,
+        rB = 0,
+        rN = 0;
+
+      for (let dy = -1; dy <= 1; dy++) {
+        const sy = clamp(y + dy, 0, h - 1);
+        for (const x of leftStripCols) {
+          const i = (sy * w + x) * 4;
+          lR += data[i];
+          lG += data[i + 1];
+          lB += data[i + 2];
+          lN++;
+        }
+        for (const x of rightStripCols) {
+          const i = (sy * w + x) * 4;
+          rR += data[i];
+          rG += data[i + 1];
+          rB += data[i + 2];
+          rN++;
+        }
+      }
+
+      lR /= lN;
+      lG /= lN;
+      lB /= lN;
+      rR /= rN;
+      rG /= rN;
+      rB /= rN;
+
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        const dL = rgbDist(data[i], data[i + 1], data[i + 2], lR, lG, lB);
+        const dR = rgbDist(data[i], data[i + 1], data[i + 2], rR, rG, rB);
+        // Taking min(dL, dR) rejects BOTH a bright left window AND a darker right wall
+        fgScore[y * w + x] = Math.min(dL, dR);
       }
     }
-    if (bgCount === 0) return null;
-    bgR /= bgCount;
-    bgG /= bgCount;
-    bgB /= bgCount;
 
-    // Compute foreground weight per column inside torso/leg band (y = 22%..78%)
-    const colScores = new Float32Array(w);
-    let maxScore = 0;
-    for (let x = 3; x < w - 3; x++) {
-      let sum = 0;
-      for (let y = Math.floor(h * 0.22); y < Math.floor(h * 0.78); y++) {
-        const idx = (y * w + x) * 4;
-        const dr = data[idx] - bgR;
-        const dg = data[idx + 1] - bgG;
-        const db = data[idx + 2] - bgB;
-        const dist = Math.sqrt(dr * dr + dg * dg + db * db);
-        if (dist > 34) sum += dist;
+    // 2. Locate person's torso vertical axis (median row centroid across torso/leg band)
+    const rowCenters: number[] = [];
+    const torsoHalfSpans: number[] = [];
+    const innerMinX = Math.floor(w * 0.1);
+    const innerMaxX = Math.ceil(w * 0.9);
+
+    for (let y = Math.floor(h * 0.24); y <= Math.floor(h * 0.72); y++) {
+      let rowMax = 0;
+      for (let x = innerMinX; x < innerMaxX; x++) {
+        const sc = fgScore[y * w + x];
+        if (sc > rowMax) rowMax = sc;
       }
-      colScores[x] = sum;
-      if (sum > maxScore) maxScore = sum;
+      if (rowMax < 26) continue;
+      const thresh = Math.max(24, rowMax * 0.32);
+
+      let wX = 0;
+      let wSum = 0;
+      let count = 0;
+      let minX = w;
+      let maxX = 0;
+      for (let x = innerMinX; x < innerMaxX; x++) {
+        const sc = fgScore[y * w + x];
+        if (sc >= thresh) {
+          wX += x * sc;
+          wSum += sc;
+          count++;
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+        }
+      }
+      if (count >= 5 && wSum > 0) {
+        rowCenters.push(wX / wSum);
+        if (y >= Math.floor(h * 0.28) && y <= Math.floor(h * 0.58)) {
+          torsoHalfSpans.push((maxX - minX) / 2);
+        }
+      }
     }
 
-    if (maxScore <= 0) return null;
-    const threshold = maxScore * 0.34;
-    let weightedX = 0;
-    let totalW = 0;
-    let leftCol = w;
-    let rightCol = 0;
-    for (let x = 3; x < w - 3; x++) {
-      if (colScores[x] >= threshold) {
-        weightedX += x * colScores[x];
-        totalW += colScores[x];
-        if (x < leftCol) leftCol = x;
-        if (x > rightCol) rightCol = x;
+    if (rowCenters.length < 6) return null;
+    rowCenters.sort((a, b) => a - b);
+    const bodyCxPx = clamp(
+      rowCenters[Math.floor(rowCenters.length / 2)],
+      w * 0.22,
+      w * 0.78
+    );
+
+    torsoHalfSpans.sort((a, b) => a - b);
+    const rawHalfPx =
+      torsoHalfSpans.length > 0
+        ? torsoHalfSpans[Math.floor(torsoHalfSpans.length / 2)]
+        : angle === "side"
+        ? w * 0.14
+        : w * 0.2;
+    const bodyHalfWPx = clamp(
+      rawHalfPx,
+      angle === "side" ? w * 0.095 : w * 0.135,
+      angle === "side" ? w * 0.28 : w * 0.34
+    );
+
+    const measureRowSegment = (
+      yNorm: number,
+      searchMinX: number,
+      searchMaxX: number,
+      seedX: number
+    ): { lx: number; rx: number } | null => {
+      const yCenter = clamp(Math.round((yNorm / 1000) * h), 2, h - 3);
+      const colAvg = new Float32Array(w);
+      let bandMax = 0;
+      for (let x = searchMinX; x <= searchMaxX; x++) {
+        let sum = 0;
+        for (let dy = -2; dy <= 2; dy++) {
+          sum += fgScore[(yCenter + dy) * w + x];
+        }
+        const avg = sum / 5;
+        colAvg[x] = avg;
+        if (avg > bandMax) bandMax = avg;
       }
-    }
-    if (totalW <= 0 || rightCol <= leftCol) return null;
+      if (bandMax < 24) return null;
+      const thresh = Math.max(22, bandMax * 0.28);
 
-    const rawCenter = ((weightedX / totalW) / w) * 1000;
-    const rawSpan = ((rightCol - leftCol) / w) * 1000;
-    if (rawSpan < 140 || rawSpan > 780) return null;
+      // Find best foreground seed near seedX
+      const seedRadius = Math.max(5, Math.round((searchMaxX - searchMinX) * 0.24));
+      let bestX = clamp(seedX, searchMinX, searchMaxX);
+      let bestScore = colAvg[bestX];
+      for (
+        let x = Math.max(searchMinX, seedX - seedRadius);
+        x <= Math.min(searchMaxX, seedX + seedRadius);
+        x++
+      ) {
+        if (colAvg[x] > bestScore) {
+          bestScore = colAvg[x];
+          bestX = x;
+        }
+      }
+      if (bestScore < thresh) return null;
 
-    return {
-      centerX: clamp(Math.round(rawCenter), 240, 760),
-      halfWidth: clamp(Math.round(rawSpan * 0.44), 105, 290),
+      // Expand left & right allowing up to 2px highlight/shadow gap inside clothing/skin
+      let lx = bestX;
+      let gap = 0;
+      for (let x = bestX - 1; x >= searchMinX; x--) {
+        if (colAvg[x] >= thresh) {
+          lx = x;
+          gap = 0;
+        } else {
+          gap++;
+          if (gap > 2) break;
+        }
+      }
+
+      let rx = bestX;
+      gap = 0;
+      for (let x = bestX + 1; x <= searchMaxX; x++) {
+        if (colAvg[x] >= thresh) {
+          rx = x;
+          gap = 0;
+        } else {
+          gap++;
+          if (gap > 2) break;
+        }
+      }
+
+      if (rx - lx < 4) return null;
+      return { lx, rx };
     };
+
+    // 3. Auto-detect side-profile facing direction ("left" vs "right")
+    let sideFacing: "left" | "right" | undefined;
+    if (angle === "side") {
+      const spineSegTop = measureRowSegment(
+        220,
+        Math.max(4, Math.round(bodyCxPx - bodyHalfWPx * 1.1)),
+        Math.min(w - 5, Math.round(bodyCxPx + bodyHalfWPx * 1.1)),
+        Math.round(bodyCxPx)
+      );
+      const spineSegLow = measureRowSegment(
+        780,
+        Math.max(4, Math.round(bodyCxPx - bodyHalfWPx * 1.1)),
+        Math.min(w - 5, Math.round(bodyCxPx + bodyHalfWPx * 1.1)),
+        Math.round(bodyCxPx)
+      );
+      const bellySeg = measureRowSegment(
+        475,
+        Math.max(4, Math.round(bodyCxPx - bodyHalfWPx * 1.45)),
+        Math.min(w - 5, Math.round(bodyCxPx + bodyHalfWPx * 1.45)),
+        Math.round(bodyCxPx)
+      );
+      if (bellySeg) {
+        const refCx =
+          spineSegTop && spineSegLow
+            ? ((spineSegTop.lx + spineSegTop.rx) / 2 +
+                (spineSegLow.lx + spineSegLow.rx) / 2) /
+              2
+            : bodyCxPx;
+        const leftReach = refCx - bellySeg.lx;
+        const rightReach = bellySeg.rx - refCx;
+        if (Math.abs(leftReach - rightReach) >= 1.2) {
+          sideFacing = leftReach >= rightReach ? "left" : "right";
+        }
+      }
+    }
+
+    if (!measureTraces || baseTraces.length === 0) {
+      return { traces: baseTraces, sideFacing };
+    }
+
+    // 4. Measure real horizontal [x1, x2] edges directly on the photo for every trace
+    const bodyCxNorm = (bodyCxPx / w) * 1000;
+    const bodyHalfWNorm = (bodyHalfWPx / w) * 1000;
+
+    const measuredTraces: CircumferenceTraceLine[] = baseTraces.map((t) => {
+      let searchMinX: number;
+      let searchMaxX: number;
+      let seedX: number;
+      let minSpanNorm = 55;
+      let maxSpanNorm = Math.round(bodyHalfWNorm * 2.75);
+
+      if (angle !== "side" && t.key === "thighRightCm") {
+        searchMinX = clamp(Math.round(bodyCxPx - bodyHalfWPx * 1.25), 4, w - 5);
+        searchMaxX = clamp(Math.round(bodyCxPx - 2), searchMinX + 6, w - 5);
+        seedX = Math.round((searchMinX + searchMaxX) / 2);
+        minSpanNorm = 52;
+        maxSpanNorm = Math.round(bodyHalfWNorm * 1.28);
+      } else if (angle !== "side" && t.key === "thighLeftCm") {
+        searchMinX = clamp(Math.round(bodyCxPx + 2), 4, w - 5);
+        searchMaxX = clamp(
+          Math.round(bodyCxPx + bodyHalfWPx * 1.25),
+          searchMinX + 6,
+          w - 5
+        );
+        seedX = Math.round((searchMinX + searchMaxX) / 2);
+        minSpanNorm = 52;
+        maxSpanNorm = Math.round(bodyHalfWNorm * 1.28);
+      } else if (angle !== "side" && t.key === "calfCm") {
+        searchMinX = clamp(Math.round(bodyCxPx + 1), 4, w - 5);
+        searchMaxX = clamp(
+          Math.round(bodyCxPx + bodyHalfWPx * 1.05),
+          searchMinX + 6,
+          w - 5
+        );
+        seedX = Math.round((searchMinX + searchMaxX) / 2);
+        minSpanNorm = 42;
+        maxSpanNorm = Math.round(bodyHalfWNorm * 0.95);
+      } else {
+        const ratioMap: Partial<Record<CircumferenceKey, number>> = {
+          neckCm: 0.56,
+          chestCm: 1.32,
+          waistCm: 1.22,
+          abdomenCm: 1.34,
+          hipCm: 1.28,
+          thighRightCm: 1.05,
+          thighLeftCm: 1.05,
+          calfCm: 0.85,
+        };
+        const maxRatio = ratioMap[t.key] ?? 1.25;
+        const maxHalfPx = bodyHalfWPx * maxRatio;
+        searchMinX = clamp(Math.round(bodyCxPx - maxHalfPx), 4, w - 5);
+        searchMaxX = clamp(
+          Math.round(bodyCxPx + maxHalfPx),
+          searchMinX + 6,
+          w - 5
+        );
+        seedX = clamp(Math.round(bodyCxPx), searchMinX + 2, searchMaxX - 2);
+        if (t.key === "neckCm") {
+          minSpanNorm = 55;
+          maxSpanNorm = Math.round(bodyHalfWNorm * 1.15);
+        } else if (t.key === "calfCm") {
+          minSpanNorm = 50;
+          maxSpanNorm = Math.round(bodyHalfWNorm * 1.6);
+        } else {
+          minSpanNorm = Math.round(bodyHalfWNorm * 0.9);
+          maxSpanNorm = Math.round(bodyHalfWNorm * 2.65);
+        }
+      }
+
+      const seg = measureRowSegment(t.y, searchMinX, searchMaxX, seedX);
+      if (seg) {
+        const nx1 = clamp(Math.round((seg.lx / w) * 1000), 24, 955);
+        const nx2 = clamp(Math.round(((seg.rx + 1) / w) * 1000), nx1 + 28, 976);
+        const span = nx2 - nx1;
+        if (span >= minSpanNorm && span <= maxSpanNorm) {
+          return { ...t, x1: nx1, x2: nx2 };
+        }
+      }
+
+      // Smooth fallback centered on the detected real body axis & half-width
+      const origSpan = Math.max(40, t.x2 - t.x1);
+      const baseHalfRef = angle === "side" ? 135 : 185;
+      const scale = clamp(bodyHalfWNorm / baseHalfRef, 0.72, 1.35);
+      const origRelMid = (t.x1 + t.x2) / 2 - 500;
+      const newMid = bodyCxNorm + origRelMid * scale;
+      const newHalf = (origSpan / 2) * scale;
+      const fx1 = clamp(Math.round(newMid - newHalf), 24, 945);
+      const fx2 = clamp(Math.round(newMid + newHalf), fx1 + 28, 976);
+      return { ...t, x1: fx1, x2: fx2 };
+    });
+
+    return { traces: measuredTraces, sideFacing };
   } catch {
     return null;
-  }
-}
-
-/**
- * Loads a photo URL and applies the same foreground-bounds auto-centering used during preview,
- * so interactive calibration ("Ajustar") starts seamlessly from where the overlay already sits.
- */
-export async function autoAlignTracesToImage(
-  src: string,
-  traces: CircumferenceTraceLine[]
-): Promise<CircumferenceTraceLine[]> {
-  if (!src || !traces.length) return traces;
-  try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.crossOrigin = "anonymous";
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error("load failed"));
-      el.src = src;
-    });
-    const bounds = estimateBodyHorizontalBoundsFromImage(img);
-    if (!bounds) return traces;
-    const minX = Math.min(...traces.map((t) => t.x1));
-    const maxX = Math.max(...traces.map((t) => t.x2));
-    const currentCenter = (minX + maxX) / 2;
-    const currentHalfW = Math.max(60, (maxX - minX) / 2);
-    const dx = bounds.centerX - currentCenter;
-    const scaleX = clamp(bounds.halfWidth / currentHalfW, 0.78, 1.32);
-    return transformTraceLines(traces, { dx, scaleX });
-  } catch {
-    return traces;
   }
 }
 
@@ -1156,8 +1359,6 @@ interface AnnotatedProgressPhotoProps {
   highlightedKey?: CircumferenceKey | null;
   onSelectTrace?: (key: CircumferenceKey) => void;
   onImageClick?: () => void;
-  adjustMode?: boolean;
-  onAdjustTraces?: (nextTraces: CircumferenceTraceLine[]) => void;
   compact?: boolean;
   className?: string;
 }
@@ -1172,14 +1373,11 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
   highlightedKey = null,
   onSelectTrace,
   onImageClick,
-  adjustMode = false,
-  onAdjustTraces,
   compact = false,
   className = "",
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
-  const svgRef = useRef<SVGSVGElement | null>(null);
   const gradientId = useMemo(
     () => `ideal_green_grad_${Math.random().toString(36).slice(2, 8)}`,
     []
@@ -1193,20 +1391,8 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
     w: 750,
     h: 1000,
   });
-  const [autoDetectedBounds, setAutoDetectedBounds] = useState<{
-    centerX: number;
-    halfWidth: number;
-  } | null>(null);
-
-  // Drag state for 100% precision on-photo alignment
-  const dragStateRef = useRef<{
-    type: "all" | "endpoint";
-    traceKey?: CircumferenceKey;
-    end?: "x1" | "x2";
-    startClientX: number;
-    startClientY: number;
-    initialTraces: CircumferenceTraceLine[];
-  } | null>(null);
+  const [autoDetectedBody, setAutoDetectedBody] =
+    useState<DetectedHorizontalBody | null>(null);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -1228,17 +1414,28 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
     return () => observer.disconnect();
   }, []);
 
+  const angle: PhotoAngle = idealConfig?.angle ?? "front";
+
   const syncFromImageElement = (img: HTMLImageElement | null) => {
     if (!img || img.naturalWidth <= 0 || img.naturalHeight <= 0) return;
     setNaturalSize({
       w: img.naturalWidth,
       h: img.naturalHeight,
     });
-    if (usingFallbackTraces) {
-      const bounds = estimateBodyHorizontalBoundsFromImage(img);
-      setAutoDetectedBounds(bounds);
+
+    const needsPixelMeasurement = usingFallbackTraces && traces.length > 0;
+    const needsSideFacing = angle === "side" && !idealConfig?.sideFacing;
+
+    if (needsPixelMeasurement || needsSideFacing) {
+      const detected = detectHorizontalBodyFromImage(
+        img,
+        traces,
+        angle,
+        needsPixelMeasurement
+      );
+      setAutoDetectedBody(detected);
     } else {
-      setAutoDetectedBounds(null);
+      setAutoDetectedBody(null);
     }
   };
 
@@ -1248,20 +1445,35 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
       syncFromImageElement(img);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [src, usingFallbackTraces]);
+  }, [src, usingFallbackTraces, angle, traces.length]);
 
-  // If using fallback traces (older photos without AI overlays), auto-shift onto detected person bounds!
+  // For fallback traces (older photos without Gemini coordinates), use per-row detected horizontal edges
   const effectiveTraces = useMemo(() => {
     if (!traces.length) return [];
-    if (!usingFallbackTraces || !autoDetectedBounds) return traces;
-    const minX = Math.min(...traces.map((t) => t.x1));
-    const maxX = Math.max(...traces.map((t) => t.x2));
-    const currentCenter = (minX + maxX) / 2;
-    const currentHalfW = Math.max(60, (maxX - minX) / 2);
-    const dx = autoDetectedBounds.centerX - currentCenter;
-    const scaleX = clamp(autoDetectedBounds.halfWidth / currentHalfW, 0.78, 1.32);
-    return transformTraceLines(traces, { dx, scaleX });
-  }, [traces, usingFallbackTraces, autoDetectedBounds]);
+    if (
+      usingFallbackTraces &&
+      autoDetectedBody &&
+      autoDetectedBody.traces.length === traces.length
+    ) {
+      return autoDetectedBody.traces;
+    }
+    return traces;
+  }, [traces, usingFallbackTraces, autoDetectedBody]);
+
+  const resolvedIdealConfig = useMemo<IdealBodyOverlayConfig | undefined>(() => {
+    if (!idealConfig) return undefined;
+    if (
+      idealConfig.angle === "side" &&
+      !idealConfig.sideFacing &&
+      autoDetectedBody?.sideFacing
+    ) {
+      return {
+        ...idealConfig,
+        sideFacing: autoDetectedBody.sideFacing,
+      };
+    }
+    return idealConfig;
+  }, [idealConfig, autoDetectedBody?.sideFacing]);
 
   const fittedBox = useMemo(() => {
     if (
@@ -1297,90 +1509,12 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
   );
 
   const idealGeo = useMemo(() => {
-    if (!idealConfig?.showIdealShadow) return null;
-    return buildIdealGeometry(effectiveTraces, idealConfig, vbW, vbH);
-  }, [effectiveTraces, idealConfig, vbW, vbH]);
+    if (!resolvedIdealConfig?.showIdealShadow) return null;
+    return buildIdealGeometry(effectiveTraces, resolvedIdealConfig, vbW, vbH);
+  }, [effectiveTraces, resolvedIdealConfig, vbW, vbH]);
 
   const hasVisibleTraces = showTraces && layout.length > 0;
   const hasAnyOverlay = hasVisibleTraces || Boolean(idealGeo);
-
-  // Pointer drag handlers for 100% live precision alignment right on top of the image
-  const handlePointerDownAll = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!adjustMode || !onAdjustTraces || effectiveTraces.length === 0) return;
-    e.preventDefault();
-    e.stopPropagation();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    dragStateRef.current = {
-      type: "all",
-      startClientX: e.clientX,
-      startClientY: e.clientY,
-      initialTraces: effectiveTraces.map((t) => ({ ...t })),
-    };
-  };
-
-  const handlePointerDownEndpoint = (
-    e: React.PointerEvent<SVGCircleElement>,
-    traceKey: CircumferenceKey,
-    end: "x1" | "x2"
-  ) => {
-    if (!adjustMode || !onAdjustTraces || effectiveTraces.length === 0) return;
-    e.preventDefault();
-    e.stopPropagation();
-    svgRef.current?.setPointerCapture(e.pointerId);
-    dragStateRef.current = {
-      type: "endpoint",
-      traceKey,
-      end,
-      startClientX: e.clientX,
-      startClientY: e.clientY,
-      initialTraces: effectiveTraces.map((t) => ({ ...t })),
-    };
-  };
-
-  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    const drag = dragStateRef.current;
-    if (!drag || !onAdjustTraces || !svgRef.current) return;
-    const rect = svgRef.current.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-
-    const deltaXNorm = ((e.clientX - drag.startClientX) / rect.width) * 1000;
-    const deltaYNorm = ((e.clientY - drag.startClientY) / rect.height) * 1000;
-
-    if (drag.type === "all") {
-      onAdjustTraces(
-        transformTraceLines(drag.initialTraces, {
-          dx: deltaXNorm,
-          dy: deltaYNorm,
-        })
-      );
-      return;
-    }
-
-    if (drag.type === "endpoint" && drag.traceKey && drag.end) {
-      const next = drag.initialTraces.map((t) => {
-        if (t.key !== drag.traceKey) return t;
-        const ny = clamp(Math.round(t.y + deltaYNorm), 40, 960);
-        if (drag.end === "x1") {
-          const nx1 = clamp(Math.round(t.x1 + deltaXNorm), 20, t.x2 - 28);
-          return { ...t, x1: nx1, y: ny };
-        }
-        const nx2 = clamp(Math.round(t.x2 + deltaXNorm), t.x1 + 28, 980);
-        return { ...t, x2: nx2, y: ny };
-      });
-      onAdjustTraces(next);
-    }
-  };
-
-  const handlePointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (dragStateRef.current) {
-      dragStateRef.current = null;
-      try {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      } catch {
-        // Ignore if capture was already released
-      }
-    }
-  };
 
   return (
     <div
@@ -1403,27 +1537,18 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
           alt={alt}
           referrerPolicy="no-referrer"
           onLoad={(e) => syncFromImageElement(e.currentTarget)}
-          onClick={adjustMode ? undefined : onImageClick}
+          onClick={onImageClick}
           className={`block w-full h-full ${
             fittedBox ? "object-fill" : "object-contain"
-          } ${!adjustMode && onImageClick ? "cursor-pointer" : ""}`}
+          } ${onImageClick ? "cursor-pointer" : ""}`}
         />
 
         {hasAnyOverlay && (
           <svg
-            ref={svgRef}
             viewBox={`0 0 ${vbW} ${vbH}`}
             preserveAspectRatio="none"
-            aria-label="Sombra de peso e postura ideal em verde e traços de circunferência sobre a foto"
-            onPointerDown={adjustMode ? handlePointerDownAll : undefined}
-            onPointerMove={adjustMode ? handlePointerMove : undefined}
-            onPointerUp={adjustMode ? handlePointerUp : undefined}
-            onPointerCancel={adjustMode ? handlePointerUp : undefined}
-            className={`absolute inset-0 z-10 w-full h-full ${
-              adjustMode
-                ? "pointer-events-auto cursor-grab active:cursor-grabbing touch-none"
-                : "pointer-events-none"
-            }`}
+            aria-label="Sombra fixa de meta de peso em verde e traços horizontais de medida sobre a foto"
+            className="absolute inset-0 z-10 w-full h-full pointer-events-none"
           >
             <defs>
               <linearGradient id={gradientId} x1="0%" y1="0%" x2="0%" y2="100%">
@@ -1433,9 +1558,9 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
               </linearGradient>
             </defs>
 
-            {/* LAYER 1: Anatomical Green Ideal Weight & Posture Silhouette Shadow */}
+            {/* LAYER 1: Fixed Target-Weight Green Ideal Silhouette Shadow */}
             {idealGeo && (
-              <g aria-label="Sombra verde de peso e postura ideal">
+              <g aria-label="Sombra verde fixa da meta de peso e postura ideal">
                 <path
                   d={idealGeo.silhouettePath}
                   fill={`url(#${gradientId})`}
@@ -1513,7 +1638,7 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
                   </g>
                 ))}
 
-                {/* Direction Chevrons */}
+                {/* Direction Chevrons showing what to lose or gain to hit target weight */}
                 {idealGeo.directionCues.map((cue, idx) => (
                   <g key={`cue_${idx}`}>
                     <path
@@ -1535,12 +1660,10 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
                   </g>
                 ))}
 
-                {/* Top-left compact green HUD stamp */}
+                {/* Top-left compact green target-weight HUD stamp */}
                 {(() => {
                   const fs = compact ? 22 : 19;
-                  const txt = adjustMode
-                    ? "Arraste para alinhar 100%"
-                    : idealGeo.badgeText;
+                  const txt = idealGeo.badgeText;
                   const boxW = Math.min(
                     vbW - 36,
                     Math.max(190, txt.length * fs * 0.58 + 38)
@@ -1556,19 +1679,15 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
                         width={boxW}
                         height={boxH}
                         rx={10}
-                        fill={
-                          adjustMode
-                            ? "rgba(255, 107, 0, 0.92)"
-                            : "rgba(5, 46, 22, 0.86)"
-                        }
-                        stroke={adjustMode ? "#FFFFFF" : "#22C55E"}
+                        fill="rgba(5, 46, 22, 0.86)"
+                        stroke="#22C55E"
                         strokeWidth={2.2}
                       />
                       <circle
                         cx={bx + 18}
                         cy={by + boxH / 2}
                         r={5}
-                        fill={adjustMode ? "#FFFFFF" : "#4ADE80"}
+                        fill="#4ADE80"
                       />
                       <text
                         x={bx + 32}
@@ -1587,40 +1706,35 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
               </g>
             )}
 
-            {/* LAYER 2: Permanent Circumference Measurement Traces ON TOP of Photo */}
+            {/* LAYER 2: Straight Horizontal AI Measurement Caliper Traces (Real Body Width) */}
             {hasVisibleTraces &&
               layout.map((item) => {
                 const isHighlighted = highlightedKey === item.trace.key;
                 const isDimmed =
-                  !adjustMode &&
                   highlightedKey !== null &&
                   highlightedKey !== item.trace.key;
 
-                const backPath = `M ${item.sx1} ${item.sy} Q ${item.midX} ${
-                  item.sy - item.arcDepth * 0.65
-                } ${item.sx2} ${item.sy}`;
-                const frontPath = `M ${item.sx1} ${item.sy} Q ${item.midX} ${
-                  item.sy + item.arcDepth
-                } ${item.sx2} ${item.sy}`;
-
                 const strokeW = isHighlighted
                   ? compact
-                    ? 8
-                    : 6.5
+                    ? 7.5
+                    : 6
                   : compact
-                  ? 5.5
-                  : 4.5;
-                const pinR = adjustMode
+                  ? 5
+                  : 4.2;
+                const tickHalfH = isHighlighted
                   ? compact
-                    ? 14
-                    : 11
-                  : isHighlighted
-                  ? compact
-                    ? 11
-                    : 9
+                    ? 16
+                    : 14
                   : compact
-                  ? 8
-                  : 6.5;
+                  ? 13
+                  : 11;
+                const pinR = isHighlighted
+                  ? compact
+                    ? 8.5
+                    : 7
+                  : compact
+                  ? 6.2
+                  : 5.2;
 
                 const tagText =
                   !compact || isHighlighted
@@ -1649,36 +1763,72 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
                       transition: "opacity 180ms ease",
                     }}
                   >
-                    <path
-                      d={backPath}
-                      fill="none"
-                      stroke={item.color}
-                      strokeWidth={strokeW * 0.65}
-                      strokeDasharray="10 8"
-                      strokeLinecap="round"
-                      opacity={0.45}
-                    />
-
-                    <path
-                      d={frontPath}
-                      fill="none"
-                      stroke="rgba(11, 11, 13, 0.86)"
+                    {/* Straight horizontal caliper bar (dark outline + crisp color) */}
+                    <line
+                      x1={item.sx1}
+                      y1={item.sy}
+                      x2={item.sx2}
+                      y2={item.sy}
+                      stroke="rgba(11, 11, 13, 0.88)"
                       strokeWidth={strokeW + 4.5}
                       strokeLinecap="round"
                     />
-
-                    <path
-                      d={frontPath}
-                      fill="none"
+                    <line
+                      x1={item.sx1}
+                      y1={item.sy}
+                      x2={item.sx2}
+                      y2={item.sy}
                       stroke={item.color}
                       strokeWidth={strokeW}
                       strokeLinecap="round"
                     />
 
-                    {!adjustMode && onSelectTrace && (
-                      <path
-                        d={frontPath}
-                        fill="none"
+                    {/* Vertical caliper end-ticks marking exact left & right body edges */}
+                    <line
+                      x1={item.sx1}
+                      y1={item.sy - tickHalfH}
+                      x2={item.sx1}
+                      y2={item.sy + tickHalfH}
+                      stroke="rgba(11, 11, 13, 0.88)"
+                      strokeWidth={strokeW + 3.5}
+                      strokeLinecap="round"
+                    />
+                    <line
+                      x1={item.sx1}
+                      y1={item.sy - tickHalfH}
+                      x2={item.sx1}
+                      y2={item.sy + tickHalfH}
+                      stroke={item.color}
+                      strokeWidth={strokeW * 0.88}
+                      strokeLinecap="round"
+                    />
+
+                    <line
+                      x1={item.sx2}
+                      y1={item.sy - tickHalfH}
+                      x2={item.sx2}
+                      y2={item.sy + tickHalfH}
+                      stroke="rgba(11, 11, 13, 0.88)"
+                      strokeWidth={strokeW + 3.5}
+                      strokeLinecap="round"
+                    />
+                    <line
+                      x1={item.sx2}
+                      y1={item.sy - tickHalfH}
+                      x2={item.sx2}
+                      y2={item.sy + tickHalfH}
+                      stroke={item.color}
+                      strokeWidth={strokeW * 0.88}
+                      strokeLinecap="round"
+                    />
+
+                    {/* Clickable hit target to highlight a circumference */}
+                    {onSelectTrace && (
+                      <line
+                        x1={item.sx1}
+                        y1={item.sy}
+                        x2={item.sx2}
+                        y2={item.sy}
                         stroke="transparent"
                         strokeWidth={34}
                         className="pointer-events-auto cursor-pointer"
@@ -1689,50 +1839,30 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
                       />
                     )}
 
-                    {/* Left endpoint anchor / draggable handle in adjustMode */}
+                    {/* Left & right edge anchor dots */}
                     <circle
                       cx={item.sx1}
                       cy={item.sy}
-                      r={pinR + 3}
-                      fill={adjustMode ? "#FFFFFF" : "#0B0B0D"}
+                      r={pinR + 2.5}
+                      fill="#0B0B0D"
                     />
                     <circle
                       cx={item.sx1}
                       cy={item.sy}
                       r={pinR}
                       fill={item.color}
-                      className={
-                        adjustMode ? "pointer-events-auto cursor-ew-resize" : ""
-                      }
-                      onPointerDown={
-                        adjustMode
-                          ? (e) =>
-                              handlePointerDownEndpoint(e, item.trace.key, "x1")
-                          : undefined
-                      }
                     />
-
-                    {/* Right endpoint anchor / draggable handle in adjustMode */}
                     <circle
                       cx={item.sx2}
                       cy={item.sy}
-                      r={pinR + 3}
-                      fill={adjustMode ? "#FFFFFF" : "#0B0B0D"}
+                      r={pinR + 2.5}
+                      fill="#0B0B0D"
                     />
                     <circle
                       cx={item.sx2}
                       cy={item.sy}
                       r={pinR}
                       fill={item.color}
-                      className={
-                        adjustMode ? "pointer-events-auto cursor-ew-resize" : ""
-                      }
-                      onPointerDown={
-                        adjustMode
-                          ? (e) =>
-                              handlePointerDownEndpoint(e, item.trace.key, "x2")
-                          : undefined
-                      }
                     />
 
                     {/* Leader connector */}
@@ -1757,12 +1887,10 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
                     {/* Measurement tag box */}
                     <g
                       className={
-                        !adjustMode && onSelectTrace
-                          ? "pointer-events-auto cursor-pointer"
-                          : ""
+                        onSelectTrace ? "pointer-events-auto cursor-pointer" : ""
                       }
                       onClick={
-                        !adjustMode && onSelectTrace
+                        onSelectTrace
                           ? (e) => {
                               e.stopPropagation();
                               onSelectTrace(item.trace.key);
@@ -1809,6 +1937,7 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
 export async function downloadAnnotatedPhotoPng(params: {
   src: string;
   traces?: CircumferenceTraceLine[];
+  usingFallbackTraces?: boolean;
   idealConfig?: IdealBodyOverlayConfig;
   angleLabel: string;
   weekLabel: string;
@@ -1846,9 +1975,36 @@ export async function downloadAnnotatedPhotoPng(params: {
   const scaleX = w / vbW;
   const scaleY = h / vbH;
 
-  // Layer 1: Draw Green Ideal Weight & Posture Silhouette Shadow
-  if (params.idealConfig?.showIdealShadow) {
-    const geo = buildIdealGeometry(params.traces || [], params.idealConfig, vbW, vbH);
+  const angle: PhotoAngle = params.idealConfig?.angle ?? "front";
+  const baseTraces = params.traces || [];
+  const detected =
+    params.usingFallbackTraces || (angle === "side" && !params.idealConfig?.sideFacing)
+      ? detectHorizontalBodyFromImage(
+          img,
+          baseTraces,
+          angle,
+          Boolean(params.usingFallbackTraces && baseTraces.length > 0)
+        )
+      : null;
+
+  const finalTraces =
+    params.usingFallbackTraces &&
+    detected &&
+    detected.traces.length === baseTraces.length
+      ? detected.traces
+      : baseTraces;
+
+  const resolvedIdealConfig =
+    params.idealConfig &&
+    params.idealConfig.angle === "side" &&
+    !params.idealConfig.sideFacing &&
+    detected?.sideFacing
+      ? { ...params.idealConfig, sideFacing: detected.sideFacing }
+      : params.idealConfig;
+
+  // Layer 1: Draw Fixed Green Ideal Weight & Posture Silhouette Shadow
+  if (resolvedIdealConfig?.showIdealShadow) {
+    const geo = buildIdealGeometry(finalTraces, resolvedIdealConfig, vbW, vbH);
     ctx.save();
     ctx.scale(scaleX, scaleY);
 
@@ -1939,44 +2095,47 @@ export async function downloadAnnotatedPhotoPng(params: {
     ctx.restore();
   }
 
-  // Layer 2: Draw Circumference Measurement Traces
-  const layout = computeTraceLayout(params.traces || [], vbW, vbH, false);
+  // Layer 2: Draw Straight Horizontal Measurement Caliper Traces
+  const layout = computeTraceLayout(finalTraces, vbW, vbH, false);
   for (const item of layout) {
     const sx1 = item.sx1 * scaleX;
     const sx2 = item.sx2 * scaleX;
     const sy = item.sy * scaleY;
-    const midX = item.midX * scaleX;
-    const arcDepth = item.arcDepth * scaleY;
     const labelX = item.labelX * scaleX;
     const labelY = item.labelY * scaleY;
     const anchorX = item.anchorX * scaleX;
+    const tickH = Math.max(7, w * 0.011);
 
     ctx.save();
-    ctx.beginPath();
-    ctx.moveTo(sx1, sy);
-    ctx.quadraticCurveTo(midX, sy - arcDepth * 0.65, sx2, sy);
-    ctx.strokeStyle = item.color;
-    ctx.globalAlpha = 0.45;
-    ctx.lineWidth = Math.max(2, w * 0.003);
-    ctx.setLineDash([Math.max(5, w * 0.01), Math.max(4, w * 0.008)]);
-    ctx.stroke();
-    ctx.restore();
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.moveTo(sx1, sy);
-    ctx.quadraticCurveTo(midX, sy + arcDepth, sx2, sy);
-    ctx.strokeStyle = "rgba(11, 11, 13, 0.85)";
-    ctx.lineWidth = Math.max(5, w * 0.008);
     ctx.lineCap = "round";
+    // Horizontal caliper bar
+    ctx.beginPath();
+    ctx.moveTo(sx1, sy);
+    ctx.lineTo(sx2, sy);
+    ctx.strokeStyle = "rgba(11, 11, 13, 0.88)";
+    ctx.lineWidth = Math.max(5, w * 0.008);
     ctx.stroke();
 
     ctx.strokeStyle = item.color;
-    ctx.lineWidth = Math.max(3, w * 0.0046);
+    ctx.lineWidth = Math.max(2.8, w * 0.0044);
     ctx.stroke();
+
+    // Vertical end-ticks marking real horizontal body edges
+    for (const px of [sx1, sx2]) {
+      ctx.beginPath();
+      ctx.moveTo(px, sy - tickH);
+      ctx.lineTo(px, sy + tickH);
+      ctx.strokeStyle = "rgba(11, 11, 13, 0.88)";
+      ctx.lineWidth = Math.max(4.5, w * 0.0072);
+      ctx.stroke();
+
+      ctx.strokeStyle = item.color;
+      ctx.lineWidth = Math.max(2.4, w * 0.0038);
+      ctx.stroke();
+    }
     ctx.restore();
 
-    const pinR = Math.max(4, w * 0.0065);
+    const pinR = Math.max(3.5, w * 0.0052);
     for (const px of [sx1, sx2]) {
       ctx.beginPath();
       ctx.arc(px, sy, pinR + 1.8, 0, Math.PI * 2);
