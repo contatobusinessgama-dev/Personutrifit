@@ -1,10 +1,13 @@
 import React, { useMemo, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
+  Area,
+  AreaChart,
   Bar,
   BarChart,
   CartesianGrid,
   Cell,
+  ComposedChart,
   Legend,
   Line,
   LineChart,
@@ -30,6 +33,8 @@ import {
   Scale,
 } from "lucide-react";
 import { useTheme } from "./ErrorBoundary";
+import { ChartTypeSelector } from "./ChartTypeSelector";
+import { MeasurementsEvolutionChart } from "./MeasurementsEvolutionChart";
 import { EXERCISE_MAP } from "../data/exercises";
 import { BiancoAppState, MetabolicResult, MuscleGroupId, TabId } from "../types";
 import {
@@ -47,8 +52,39 @@ interface DashboardChartsProps {
 }
 
 type VolumeMetric = "volume" | "minutes";
-type BalanceChartView = "radar" | "bars";
+type BalanceChartView = "radar" | "bar" | "bar_vertical" | "area";
 type WeightChartPeriod = "30d" | "90d" | "all";
+type WeightVisualType = "line" | "area" | "bar" | "composed";
+type WorkoutVisualType = "bar" | "line" | "area" | "composed";
+type MacroVisualType = "donut" | "pie" | "bar" | "radar";
+
+const WEIGHT_TYPE_OPTIONS: { id: WeightVisualType; label: string }[] = [
+  { id: "line", label: "Linha" },
+  { id: "area", label: "Área" },
+  { id: "bar", label: "Barras" },
+  { id: "composed", label: "Misto" },
+];
+
+const WORKOUT_TYPE_OPTIONS: { id: WorkoutVisualType; label: string }[] = [
+  { id: "bar", label: "Barras" },
+  { id: "line", label: "Linha" },
+  { id: "area", label: "Área" },
+  { id: "composed", label: "Misto" },
+];
+
+const MACRO_TYPE_OPTIONS: { id: MacroVisualType; label: string }[] = [
+  { id: "donut", label: "Rosca" },
+  { id: "pie", label: "Pizza" },
+  { id: "bar", label: "Barras" },
+  { id: "radar", label: "Radar" },
+];
+
+const BALANCE_TYPE_OPTIONS: { id: BalanceChartView; label: string }[] = [
+  { id: "radar", label: "Radar" },
+  { id: "bar", label: "Barras" },
+  { id: "bar_vertical", label: "Colunas" },
+  { id: "area", label: "Área" },
+];
 
 type MuscleAxisKey = "Costas" | "Peito" | "Pernas" | "Ombros" | "Braços" | "Core";
 
@@ -171,6 +207,12 @@ export const DashboardCharts: React.FC<DashboardChartsProps> = ({
   const [volumeMetric, setVolumeMetric] = useState<VolumeMetric>("volume");
   const [balanceView, setBalanceView] = useState<BalanceChartView>("radar");
   const [weightPeriod, setWeightPeriod] = useState<WeightChartPeriod>("all");
+  const [weightChartType, setWeightChartType] =
+    useState<WeightVisualType>("line");
+  const [workoutChartType, setWorkoutChartType] =
+    useState<WorkoutVisualType>("bar");
+  const [macroChartType, setMacroChartType] =
+    useState<MacroVisualType>("donut");
 
   const chartColors = useMemo(
     () => ({
@@ -527,110 +569,322 @@ export const DashboardCharts: React.FC<DashboardChartsProps> = ({
           </div>
         </div>
 
-        <div className="mt-4 h-[230px] w-full">
+        <div className="mt-2.5 flex items-center justify-end">
+          <ChartTypeSelector
+            value={weightChartType}
+            onChange={setWeightChartType}
+            options={WEIGHT_TYPE_OPTIONS}
+            ariaLabel="Escolher tipo de gráfico de evolução do peso"
+          />
+        </div>
+
+        <div className="mt-3 h-[230px] w-full">
           <ResponsiveContainer width="100%" height="100%">
-            <LineChart
-              data={weightChart.data}
-              margin={{ top: 12, right: 14, left: 0, bottom: 2 }}
-            >
-              <CartesianGrid
-                stroke={chartColors.gridStroke}
-                strokeDasharray="3 3"
-                vertical={false}
-              />
-              <XAxis
-                dataKey="label"
-                stroke={chartColors.axisStroke}
-                tick={{ fill: chartColors.tickFill, fontSize: 11 }}
-                tickLine={false}
-                axisLine={{ stroke: chartColors.gridStroke }}
-              />
-              <YAxis
-                width={48}
-                domain={[weightChart.minVal, weightChart.maxVal]}
-                stroke={chartColors.axisStroke}
-                tick={{ fill: chartColors.tickFill, fontSize: 11 }}
-                tickLine={false}
-                axisLine={false}
-                unit="kg"
-              />
-              <Tooltip
-                contentStyle={chartColors.tooltipStyle}
-                labelStyle={chartColors.tooltipLabelStyle}
-                labelFormatter={(_, payload) => {
-                  const row = payload?.[0]?.payload;
-                  if (!row) return "";
-                  const deltaLabel =
-                    row.deltaPrev === 0
-                      ? ""
-                      : ` (${row.deltaPrev > 0 ? "+" : ""}${row.deltaPrev.toFixed(1)} kg vs anterior)`;
-                  return `${row.fullDate}${deltaLabel}`;
-                }}
-                formatter={(value: unknown, name: unknown) => {
-                  const kg = Number(value);
-                  if (!Number.isFinite(kg)) return ["—", String(name)];
-                  if (name === "meta") {
-                    return [`${kg.toFixed(1)} kg`, "Peso Meta"];
+            {weightChartType === "line" ? (
+              <LineChart
+                data={weightChart.data}
+                margin={{ top: 12, right: 14, left: 0, bottom: 2 }}
+              >
+                <CartesianGrid
+                  stroke={chartColors.gridStroke}
+                  strokeDasharray="3 3"
+                  vertical={false}
+                />
+                <XAxis
+                  dataKey="label"
+                  stroke={chartColors.axisStroke}
+                  tick={{ fill: chartColors.tickFill, fontSize: 11 }}
+                  tickLine={false}
+                  axisLine={{ stroke: chartColors.gridStroke }}
+                />
+                <YAxis
+                  width={48}
+                  domain={[weightChart.minVal, weightChart.maxVal]}
+                  stroke={chartColors.axisStroke}
+                  tick={{ fill: chartColors.tickFill, fontSize: 11 }}
+                  tickLine={false}
+                  axisLine={false}
+                  unit="kg"
+                />
+                <Tooltip
+                  contentStyle={chartColors.tooltipStyle}
+                  labelStyle={chartColors.tooltipLabelStyle}
+                  labelFormatter={(_, payload) => {
+                    const row = payload?.[0]?.payload;
+                    if (!row) return "";
+                    const deltaLabel =
+                      row.deltaPrev === 0
+                        ? ""
+                        : ` (${row.deltaPrev > 0 ? "+" : ""}${row.deltaPrev.toFixed(1)} kg vs anterior)`;
+                    return `${row.fullDate}${deltaLabel}`;
+                  }}
+                  formatter={(value: unknown, name: unknown) => {
+                    const kg = Number(value);
+                    if (!Number.isFinite(kg)) return ["—", String(name)];
+                    if (name === "meta") {
+                      return [`${kg.toFixed(1)} kg`, "Peso Meta"];
+                    }
+                    const diff = Number((kg - weightChart.targetKg).toFixed(1));
+                    const diffText =
+                      Math.abs(diff) < 0.05
+                        ? "Na meta!"
+                        : diff > 0
+                        ? `+${diff.toFixed(1)} kg da meta`
+                        : `${diff.toFixed(1)} kg da meta`;
+                    return [`${kg.toFixed(1)} kg (${diffText})`, "Peso Registrado"];
+                  }}
+                />
+                <Legend
+                  verticalAlign="top"
+                  height={26}
+                  iconType="circle"
+                  formatter={(value) => (
+                    <span className="text-[11px] font-semibold text-[#334155] dark:text-[#D4D4D8]">
+                      {value === "meta"
+                        ? `Meta (${weightChart.targetKg.toFixed(1)} kg)`
+                        : "Peso registrado (kg)"}
+                    </span>
+                  )}
+                />
+                <ReferenceLine
+                  y={weightChart.targetKg}
+                  stroke="#F97316"
+                  strokeDasharray="5 5"
+                  strokeWidth={1.5}
+                  strokeOpacity={0.75}
+                />
+                <Line
+                  type="monotone"
+                  dataKey="meta"
+                  name="meta"
+                  stroke={chartColors.metaStroke}
+                  strokeWidth={1.5}
+                  strokeDasharray="4 4"
+                  dot={false}
+                  activeDot={false}
+                />
+                <Line
+                  type="monotone"
+                  dataKey="peso"
+                  name="peso"
+                  stroke="#FF6B00"
+                  strokeWidth={2.75}
+                  dot={{
+                    r: 4,
+                    fill: "#FF6B00",
+                    stroke: chartColors.donutStroke,
+                    strokeWidth: 2,
+                  }}
+                  activeDot={{
+                    r: 6,
+                    fill: "#FF6B00",
+                    stroke: "#FFFFFF",
+                    strokeWidth: 2,
+                  }}
+                />
+              </LineChart>
+            ) : weightChartType === "area" ? (
+              <AreaChart
+                data={weightChart.data}
+                margin={{ top: 12, right: 14, left: 0, bottom: 2 }}
+              >
+                <defs>
+                  <linearGradient
+                    id="dashWeightAreaGrad"
+                    x1="0"
+                    y1="0"
+                    x2="0"
+                    y2="1"
+                  >
+                    <stop offset="5%" stopColor="#FF6B00" stopOpacity={0.34} />
+                    <stop offset="95%" stopColor="#FF6B00" stopOpacity={0.02} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid
+                  stroke={chartColors.gridStroke}
+                  strokeDasharray="3 3"
+                  vertical={false}
+                />
+                <XAxis
+                  dataKey="label"
+                  stroke={chartColors.axisStroke}
+                  tick={{ fill: chartColors.tickFill, fontSize: 11 }}
+                  tickLine={false}
+                  axisLine={{ stroke: chartColors.gridStroke }}
+                />
+                <YAxis
+                  width={48}
+                  domain={[weightChart.minVal, weightChart.maxVal]}
+                  stroke={chartColors.axisStroke}
+                  tick={{ fill: chartColors.tickFill, fontSize: 11 }}
+                  tickLine={false}
+                  axisLine={false}
+                  unit="kg"
+                />
+                <Tooltip
+                  contentStyle={chartColors.tooltipStyle}
+                  labelStyle={chartColors.tooltipLabelStyle}
+                  labelFormatter={(_, payload) =>
+                    String(payload?.[0]?.payload?.fullDate || "")
                   }
-                  const diff = Number((kg - weightChart.targetKg).toFixed(1));
-                  const diffText =
-                    Math.abs(diff) < 0.05
-                      ? "Na meta!"
-                      : diff > 0
-                      ? `+${diff.toFixed(1)} kg da meta`
-                      : `${diff.toFixed(1)} kg da meta`;
-                  return [`${kg.toFixed(1)} kg (${diffText})`, "Peso Registrado"];
-                }}
-              />
-              <Legend
-                verticalAlign="top"
-                height={26}
-                iconType="circle"
-                formatter={(value) => (
-                  <span className="text-[11px] font-semibold text-[#334155] dark:text-[#D4D4D8]">
-                    {value === "meta"
-                      ? `Meta (${weightChart.targetKg.toFixed(1)} kg)`
-                      : "Peso registrado (kg)"}
-                  </span>
-                )}
-              />
-              <ReferenceLine
-                y={weightChart.targetKg}
-                stroke="#F97316"
-                strokeDasharray="5 5"
-                strokeWidth={1.5}
-                strokeOpacity={0.75}
-              />
-              <Line
-                type="monotone"
-                dataKey="meta"
-                name="meta"
-                stroke={chartColors.metaStroke}
-                strokeWidth={1.5}
-                strokeDasharray="4 4"
-                dot={false}
-                activeDot={false}
-              />
-              <Line
-                type="monotone"
-                dataKey="peso"
-                name="peso"
-                stroke="#FF6B00"
-                strokeWidth={2.75}
-                dot={{
-                  r: 4,
-                  fill: "#FF6B00",
-                  stroke: chartColors.donutStroke,
-                  strokeWidth: 2,
-                }}
-                activeDot={{
-                  r: 6,
-                  fill: "#FF6B00",
-                  stroke: "#FFFFFF",
-                  strokeWidth: 2,
-                }}
-              />
-            </LineChart>
+                  formatter={(value: unknown) => {
+                    const kg = Number(value);
+                    return [
+                      Number.isFinite(kg) ? `${kg.toFixed(1)} kg` : "—",
+                      "Peso Registrado",
+                    ];
+                  }}
+                />
+                <ReferenceLine
+                  y={weightChart.targetKg}
+                  stroke="#10B981"
+                  strokeDasharray="5 5"
+                  strokeWidth={1.75}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="peso"
+                  name="peso"
+                  stroke="#FF6B00"
+                  strokeWidth={2.5}
+                  fill="url(#dashWeightAreaGrad)"
+                  dot={{
+                    r: 3.5,
+                    fill: "#FF6B00",
+                    stroke: chartColors.donutStroke,
+                    strokeWidth: 1.5,
+                  }}
+                />
+              </AreaChart>
+            ) : weightChartType === "bar" ? (
+              <BarChart
+                data={weightChart.data}
+                margin={{ top: 12, right: 14, left: 0, bottom: 2 }}
+              >
+                <CartesianGrid
+                  stroke={chartColors.gridStroke}
+                  strokeDasharray="3 3"
+                  vertical={false}
+                />
+                <XAxis
+                  dataKey="label"
+                  stroke={chartColors.axisStroke}
+                  tick={{ fill: chartColors.tickFill, fontSize: 11 }}
+                  tickLine={false}
+                  axisLine={{ stroke: chartColors.gridStroke }}
+                />
+                <YAxis
+                  width={48}
+                  domain={[weightChart.minVal, weightChart.maxVal]}
+                  stroke={chartColors.axisStroke}
+                  tick={{ fill: chartColors.tickFill, fontSize: 11 }}
+                  tickLine={false}
+                  axisLine={false}
+                  unit="kg"
+                />
+                <Tooltip
+                  cursor={{ fill: "rgba(255, 107, 0, 0.08)" }}
+                  contentStyle={chartColors.tooltipStyle}
+                  labelStyle={chartColors.tooltipLabelStyle}
+                  labelFormatter={(_, payload) =>
+                    String(payload?.[0]?.payload?.fullDate || "")
+                  }
+                  formatter={(value: unknown) => {
+                    const kg = Number(value);
+                    return [
+                      Number.isFinite(kg) ? `${kg.toFixed(1)} kg` : "—",
+                      "Peso Registrado",
+                    ];
+                  }}
+                />
+                <ReferenceLine
+                  y={weightChart.targetKg}
+                  stroke="#10B981"
+                  strokeDasharray="5 5"
+                  strokeWidth={1.75}
+                />
+                <Bar
+                  dataKey="peso"
+                  name="peso"
+                  fill="#FF6B00"
+                  radius={[7, 7, 2, 2]}
+                  maxBarSize={34}
+                />
+              </BarChart>
+            ) : (
+              <ComposedChart
+                data={weightChart.data}
+                margin={{ top: 12, right: 14, left: 0, bottom: 2 }}
+              >
+                <CartesianGrid
+                  stroke={chartColors.gridStroke}
+                  strokeDasharray="3 3"
+                  vertical={false}
+                />
+                <XAxis
+                  dataKey="label"
+                  stroke={chartColors.axisStroke}
+                  tick={{ fill: chartColors.tickFill, fontSize: 11 }}
+                  tickLine={false}
+                  axisLine={{ stroke: chartColors.gridStroke }}
+                />
+                <YAxis
+                  width={48}
+                  domain={[weightChart.minVal, weightChart.maxVal]}
+                  stroke={chartColors.axisStroke}
+                  tick={{ fill: chartColors.tickFill, fontSize: 11 }}
+                  tickLine={false}
+                  axisLine={false}
+                  unit="kg"
+                />
+                <Tooltip
+                  cursor={{ fill: "rgba(255, 107, 0, 0.08)" }}
+                  contentStyle={chartColors.tooltipStyle}
+                  labelStyle={chartColors.tooltipLabelStyle}
+                  labelFormatter={(_, payload) =>
+                    String(payload?.[0]?.payload?.fullDate || "")
+                  }
+                  formatter={(value: unknown, name: unknown) => {
+                    const kg = Number(value);
+                    return [
+                      Number.isFinite(kg) ? `${kg.toFixed(1)} kg` : "—",
+                      name === "meta" ? "Peso Meta" : "Peso Registrado",
+                    ];
+                  }}
+                />
+                <Bar
+                  dataKey="peso"
+                  name="peso"
+                  fill="#FF6B00"
+                  fillOpacity={0.28}
+                  radius={[6, 6, 0, 0]}
+                  maxBarSize={32}
+                />
+                <Line
+                  type="monotone"
+                  dataKey="meta"
+                  name="meta"
+                  stroke="#10B981"
+                  strokeWidth={1.5}
+                  strokeDasharray="4 4"
+                  dot={false}
+                />
+                <Line
+                  type="monotone"
+                  dataKey="peso"
+                  name="peso"
+                  legendType="none"
+                  stroke="#FF6B00"
+                  strokeWidth={2.5}
+                  dot={{
+                    r: 3.5,
+                    fill: "#FF6B00",
+                    stroke: chartColors.donutStroke,
+                    strokeWidth: 1.5,
+                  }}
+                />
+              </ComposedChart>
+            )}
           </ResponsiveContainer>
         </div>
 
@@ -731,55 +985,249 @@ export const DashboardCharts: React.FC<DashboardChartsProps> = ({
           </div>
         </div>
 
-        <div className="mt-4 h-[230px] w-full">
+        <div className="mt-2.5 flex items-center justify-end">
+          <ChartTypeSelector
+            value={workoutChartType}
+            onChange={setWorkoutChartType}
+            options={WORKOUT_TYPE_OPTIONS}
+            ariaLabel="Escolher tipo de gráfico de treino semanal"
+          />
+        </div>
+
+        <div className="mt-3 h-[230px] w-full">
           <ResponsiveContainer width="100%" height="100%">
-            <BarChart
-              data={weeklyBarChart.data}
-              margin={{ top: 14, right: 8, left: 0, bottom: 0 }}
-            >
-              <CartesianGrid
-                stroke={chartColors.gridStroke}
-                strokeDasharray="3 3"
-                vertical={false}
-              />
-              <XAxis
-                dataKey="dayLabel"
-                stroke={chartColors.axisStroke}
-                tick={{ fill: chartColors.tickFill, fontSize: 11 }}
-                tickLine={false}
-                axisLine={false}
-              />
-              <YAxis
-                width={42}
-                stroke={chartColors.axisStroke}
-                tick={{ fill: chartColors.tickFill, fontSize: 11 }}
-                tickLine={false}
-                axisLine={false}
-                tickFormatter={(v: number) =>
-                  volumeMetric === "volume" && v >= 1000
-                    ? `${(v / 1000).toFixed(1)}t`
-                    : `${v}`
-                }
-              />
-              <Tooltip
-                cursor={{ fill: "rgba(255, 107, 0, 0.08)" }}
-                contentStyle={chartColors.tooltipStyle}
-                labelStyle={chartColors.tooltipLabelStyle}
-                formatter={(value: unknown) => {
-                  const num = Number(value) || 0;
-                  return volumeMetric === "volume"
-                    ? [`${num.toLocaleString("pt-BR")} kg`, "Volume levantado"]
-                    : [`${num} min`, "Tempo de treino"];
-                }}
-              />
-              <Bar
-                dataKey={volumeMetric === "volume" ? "volumeKg" : "minutes"}
-                fill="#FF6B00"
-                fillOpacity={weeklyBarChart.isPreview ? 0.55 : 0.95}
-                radius={[8, 8, 2, 2]}
-                maxBarSize={36}
-              />
-            </BarChart>
+            {workoutChartType === "bar" ? (
+              <BarChart
+                data={weeklyBarChart.data}
+                margin={{ top: 14, right: 8, left: 0, bottom: 0 }}
+              >
+                <CartesianGrid
+                  stroke={chartColors.gridStroke}
+                  strokeDasharray="3 3"
+                  vertical={false}
+                />
+                <XAxis
+                  dataKey="dayLabel"
+                  stroke={chartColors.axisStroke}
+                  tick={{ fill: chartColors.tickFill, fontSize: 11 }}
+                  tickLine={false}
+                  axisLine={false}
+                />
+                <YAxis
+                  width={42}
+                  stroke={chartColors.axisStroke}
+                  tick={{ fill: chartColors.tickFill, fontSize: 11 }}
+                  tickLine={false}
+                  axisLine={false}
+                  tickFormatter={(v: number) =>
+                    volumeMetric === "volume" && v >= 1000
+                      ? `${(v / 1000).toFixed(1)}t`
+                      : `${v}`
+                  }
+                />
+                <Tooltip
+                  cursor={{ fill: "rgba(255, 107, 0, 0.08)" }}
+                  contentStyle={chartColors.tooltipStyle}
+                  labelStyle={chartColors.tooltipLabelStyle}
+                  formatter={(value: unknown) => {
+                    const num = Number(value) || 0;
+                    return volumeMetric === "volume"
+                      ? [`${num.toLocaleString("pt-BR")} kg`, "Volume levantado"]
+                      : [`${num} min`, "Tempo de treino"];
+                  }}
+                />
+                <Bar
+                  dataKey={volumeMetric === "volume" ? "volumeKg" : "minutes"}
+                  fill="#FF6B00"
+                  fillOpacity={weeklyBarChart.isPreview ? 0.55 : 0.95}
+                  radius={[8, 8, 2, 2]}
+                  maxBarSize={36}
+                />
+              </BarChart>
+            ) : workoutChartType === "line" ? (
+              <LineChart
+                data={weeklyBarChart.data}
+                margin={{ top: 14, right: 12, left: 0, bottom: 0 }}
+              >
+                <CartesianGrid
+                  stroke={chartColors.gridStroke}
+                  strokeDasharray="3 3"
+                  vertical={false}
+                />
+                <XAxis
+                  dataKey="dayLabel"
+                  stroke={chartColors.axisStroke}
+                  tick={{ fill: chartColors.tickFill, fontSize: 11 }}
+                  tickLine={false}
+                  axisLine={false}
+                />
+                <YAxis
+                  width={42}
+                  stroke={chartColors.axisStroke}
+                  tick={{ fill: chartColors.tickFill, fontSize: 11 }}
+                  tickLine={false}
+                  axisLine={false}
+                  tickFormatter={(v: number) =>
+                    volumeMetric === "volume" && v >= 1000
+                      ? `${(v / 1000).toFixed(1)}t`
+                      : `${v}`
+                  }
+                />
+                <Tooltip
+                  contentStyle={chartColors.tooltipStyle}
+                  labelStyle={chartColors.tooltipLabelStyle}
+                  formatter={(value: unknown) => {
+                    const num = Number(value) || 0;
+                    return volumeMetric === "volume"
+                      ? [`${num.toLocaleString("pt-BR")} kg`, "Volume levantado"]
+                      : [`${num} min`, "Tempo de treino"];
+                  }}
+                />
+                <Line
+                  type="monotone"
+                  dataKey={volumeMetric === "volume" ? "volumeKg" : "minutes"}
+                  stroke="#FF6B00"
+                  strokeWidth={2.75}
+                  dot={{
+                    r: 4,
+                    fill: "#FF6B00",
+                    stroke: chartColors.donutStroke,
+                    strokeWidth: 2,
+                  }}
+                  activeDot={{
+                    r: 6,
+                    fill: "#FF6B00",
+                    stroke: "#FFFFFF",
+                    strokeWidth: 2,
+                  }}
+                />
+              </LineChart>
+            ) : workoutChartType === "area" ? (
+              <AreaChart
+                data={weeklyBarChart.data}
+                margin={{ top: 14, right: 12, left: 0, bottom: 0 }}
+              >
+                <defs>
+                  <linearGradient
+                    id="dashWorkoutAreaGrad"
+                    x1="0"
+                    y1="0"
+                    x2="0"
+                    y2="1"
+                  >
+                    <stop offset="5%" stopColor="#FF6B00" stopOpacity={0.35} />
+                    <stop offset="95%" stopColor="#FF6B00" stopOpacity={0.03} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid
+                  stroke={chartColors.gridStroke}
+                  strokeDasharray="3 3"
+                  vertical={false}
+                />
+                <XAxis
+                  dataKey="dayLabel"
+                  stroke={chartColors.axisStroke}
+                  tick={{ fill: chartColors.tickFill, fontSize: 11 }}
+                  tickLine={false}
+                  axisLine={false}
+                />
+                <YAxis
+                  width={42}
+                  stroke={chartColors.axisStroke}
+                  tick={{ fill: chartColors.tickFill, fontSize: 11 }}
+                  tickLine={false}
+                  axisLine={false}
+                  tickFormatter={(v: number) =>
+                    volumeMetric === "volume" && v >= 1000
+                      ? `${(v / 1000).toFixed(1)}t`
+                      : `${v}`
+                  }
+                />
+                <Tooltip
+                  contentStyle={chartColors.tooltipStyle}
+                  labelStyle={chartColors.tooltipLabelStyle}
+                  formatter={(value: unknown) => {
+                    const num = Number(value) || 0;
+                    return volumeMetric === "volume"
+                      ? [`${num.toLocaleString("pt-BR")} kg`, "Volume levantado"]
+                      : [`${num} min`, "Tempo de treino"];
+                  }}
+                />
+                <Area
+                  type="monotone"
+                  dataKey={volumeMetric === "volume" ? "volumeKg" : "minutes"}
+                  stroke="#FF6B00"
+                  strokeWidth={2.5}
+                  fill="url(#dashWorkoutAreaGrad)"
+                  dot={{
+                    r: 3.5,
+                    fill: "#FF6B00",
+                    stroke: chartColors.donutStroke,
+                    strokeWidth: 1.5,
+                  }}
+                />
+              </AreaChart>
+            ) : (
+              <ComposedChart
+                data={weeklyBarChart.data}
+                margin={{ top: 14, right: 12, left: 0, bottom: 0 }}
+              >
+                <CartesianGrid
+                  stroke={chartColors.gridStroke}
+                  strokeDasharray="3 3"
+                  vertical={false}
+                />
+                <XAxis
+                  dataKey="dayLabel"
+                  stroke={chartColors.axisStroke}
+                  tick={{ fill: chartColors.tickFill, fontSize: 11 }}
+                  tickLine={false}
+                  axisLine={false}
+                />
+                <YAxis
+                  width={42}
+                  stroke={chartColors.axisStroke}
+                  tick={{ fill: chartColors.tickFill, fontSize: 11 }}
+                  tickLine={false}
+                  axisLine={false}
+                  tickFormatter={(v: number) =>
+                    volumeMetric === "volume" && v >= 1000
+                      ? `${(v / 1000).toFixed(1)}t`
+                      : `${v}`
+                  }
+                />
+                <Tooltip
+                  cursor={{ fill: "rgba(255, 107, 0, 0.08)" }}
+                  contentStyle={chartColors.tooltipStyle}
+                  labelStyle={chartColors.tooltipLabelStyle}
+                  formatter={(value: unknown) => {
+                    const num = Number(value) || 0;
+                    return volumeMetric === "volume"
+                      ? [`${num.toLocaleString("pt-BR")} kg`, "Volume levantado"]
+                      : [`${num} min`, "Tempo de treino"];
+                  }}
+                />
+                <Bar
+                  dataKey={volumeMetric === "volume" ? "volumeKg" : "minutes"}
+                  fill="#FF6B00"
+                  fillOpacity={0.32}
+                  radius={[7, 7, 2, 2]}
+                  maxBarSize={34}
+                />
+                <Line
+                  type="monotone"
+                  dataKey={volumeMetric === "volume" ? "volumeKg" : "minutes"}
+                  stroke="#FF6B00"
+                  strokeWidth={2.5}
+                  dot={{
+                    r: 3.5,
+                    fill: "#FF6B00",
+                    stroke: chartColors.donutStroke,
+                    strokeWidth: 1.5,
+                  }}
+                />
+              </ComposedChart>
+            )}
           </ResponsiveContainer>
         </div>
 
@@ -814,65 +1262,194 @@ export const DashboardCharts: React.FC<DashboardChartsProps> = ({
           aria-hidden="true"
           className="pointer-events-none absolute inset-x-6 top-0 h-px bg-gradient-to-r from-transparent via-[#FF6B00]/65 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-200"
         />
-        <div className="flex items-start justify-between gap-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <div className="flex items-center gap-2 text-xs text-[#475569] dark:text-[#A1A1AA]">
               <PieChartIcon className="w-3.5 h-3.5 text-[#FF6B00]" />
               <span className="font-semibold text-[#FF6B00]">Nutri IA · Mifflin-St Jeor</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">GET {metabolism.get} kcal</span>
             </div>
             <h3 className="mt-1 text-base sm:text-lg font-bold text-[#0F172A] dark:text-white">
               Distribuição diária de macros
             </h3>
           </div>
-          <span className="text-[11px] text-[#475569] dark:text-[#A1A1AA] text-right font-mono tabular-nums shrink-0">
-            GET {metabolism.get} kcal
-          </span>
+
+          <ChartTypeSelector
+            value={macroChartType}
+            onChange={setMacroChartType}
+            options={MACRO_TYPE_OPTIONS}
+            ariaLabel="Escolher tipo de gráfico de distribuição de macros"
+          />
         </div>
 
         <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 items-center gap-4">
-          {/* Donut with centered calorie figure */}
+          {/* Interactive Macro Visual (Donut / Pie / Bars / Radar) */}
           <div className="relative h-[215px] w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie
+              {macroChartType === "donut" || macroChartType === "pie" ? (
+                <PieChart>
+                  <Pie
+                    data={macroChart}
+                    dataKey="kcal"
+                    nameKey="name"
+                    cx="50%"
+                    cy="50%"
+                    innerRadius={macroChartType === "donut" ? 62 : 0}
+                    outerRadius={88}
+                    paddingAngle={macroChartType === "donut" ? 3 : 1}
+                    stroke={chartColors.donutStroke}
+                    strokeWidth={2}
+                  >
+                    {macroChart.map((entry) => (
+                      <Cell key={entry.name} fill={entry.color} />
+                    ))}
+                  </Pie>
+                  <Tooltip
+                    contentStyle={chartColors.tooltipStyle}
+                    formatter={(
+                      _value: unknown,
+                      _name: unknown,
+                      props: {
+                        payload?: {
+                          grams: number;
+                          pct: number;
+                          kcal: number;
+                          name: string;
+                        };
+                      }
+                    ) => {
+                      const p = props?.payload;
+                      if (!p) return ["", ""];
+                      return [`${p.grams}g (${p.pct}% · ${p.kcal} kcal)`, p.name];
+                    }}
+                  />
+                </PieChart>
+              ) : macroChartType === "bar" ? (
+                <BarChart
                   data={macroChart}
-                  dataKey="kcal"
-                  nameKey="name"
-                  cx="50%"
-                  cy="50%"
-                  innerRadius={62}
-                  outerRadius={88}
-                  paddingAngle={3}
-                  stroke={chartColors.donutStroke}
-                  strokeWidth={2}
+                  layout="vertical"
+                  margin={{ top: 10, right: 16, left: 6, bottom: 10 }}
                 >
-                  {macroChart.map((entry) => (
-                    <Cell key={entry.name} fill={entry.color} />
-                  ))}
-                </Pie>
-                <Tooltip
-                  contentStyle={chartColors.tooltipStyle}
-                  formatter={(_value: unknown, _name: unknown, props: { payload?: { grams: number; pct: number; kcal: number; name: string } }) => {
-                    const p = props?.payload;
-                    if (!p) return ["", ""];
-                    return [`${p.grams}g (${p.pct}% · ${p.kcal} kcal)`, p.name];
-                  }}
-                />
-              </PieChart>
+                  <CartesianGrid
+                    stroke={chartColors.gridStroke}
+                    strokeDasharray="3 3"
+                    horizontal={false}
+                  />
+                  <XAxis
+                    type="number"
+                    stroke={chartColors.axisStroke}
+                    tick={{ fill: chartColors.tickFill, fontSize: 10 }}
+                    tickLine={false}
+                    axisLine={false}
+                    unit="%"
+                    domain={[0, 100]}
+                  />
+                  <YAxis
+                    type="category"
+                    dataKey="name"
+                    width={78}
+                    stroke={chartColors.axisStroke}
+                    tick={{
+                      fill: chartColors.strongTickFill,
+                      fontSize: 11,
+                      fontWeight: 600,
+                    }}
+                    tickLine={false}
+                    axisLine={false}
+                  />
+                  <Tooltip
+                    cursor={{ fill: "rgba(255, 107, 0, 0.08)" }}
+                    contentStyle={chartColors.tooltipStyle}
+                    formatter={(
+                      _value: unknown,
+                      _name: unknown,
+                      props: {
+                        payload?: {
+                          grams: number;
+                          pct: number;
+                          kcal: number;
+                          name: string;
+                        };
+                      }
+                    ) => {
+                      const p = props?.payload;
+                      if (!p) return ["", ""];
+                      return [`${p.grams}g (${p.pct}% · ${p.kcal} kcal)`, p.name];
+                    }}
+                  />
+                  <Bar dataKey="pct" radius={[0, 6, 6, 0]} barSize={22}>
+                    {macroChart.map((entry) => (
+                      <Cell key={entry.name} fill={entry.color} />
+                    ))}
+                  </Bar>
+                </BarChart>
+              ) : (
+                <RadarChart
+                  cx="50%"
+                  cy="52%"
+                  outerRadius="68%"
+                  data={macroChart}
+                >
+                  <PolarGrid stroke={chartColors.gridStroke} />
+                  <PolarAngleAxis
+                    dataKey="name"
+                    tick={{
+                      fill: chartColors.strongTickFill,
+                      fontSize: 11,
+                      fontWeight: 600,
+                    }}
+                  />
+                  <PolarRadiusAxis
+                    domain={[0, 70]}
+                    tick={false}
+                    axisLine={false}
+                  />
+                  <Tooltip
+                    contentStyle={chartColors.tooltipStyle}
+                    formatter={(
+                      _value: unknown,
+                      _name: unknown,
+                      props: {
+                        payload?: {
+                          grams: number;
+                          pct: number;
+                          kcal: number;
+                          name: string;
+                        };
+                      }
+                    ) => {
+                      const p = props?.payload;
+                      if (!p) return ["", ""];
+                      return [`${p.grams}g (${p.pct}% · ${p.kcal} kcal)`, p.name];
+                    }}
+                  />
+                  <Radar
+                    name="% Calorias"
+                    dataKey="pct"
+                    stroke="#FF6B00"
+                    strokeWidth={2}
+                    fill="#FF6B00"
+                    fillOpacity={0.34}
+                  />
+                </RadarChart>
+              )}
             </ResponsiveContainer>
 
-            {/* Centered Kcal readout */}
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center"
-            >
-              <span className="font-mono text-2xl font-extrabold tabular-nums text-[#0F172A] dark:text-white leading-none">
-                {metabolism.calorieTarget}
-              </span>
-              <span className="mt-1 text-[11px] font-medium text-[#475569] dark:text-[#A1A1AA]">
-                kcal / dia
-              </span>
-            </div>
+            {/* Centered Kcal readout (only in Donut mode) */}
+            {macroChartType === "donut" && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center"
+              >
+                <span className="font-mono text-2xl font-extrabold tabular-nums text-[#0F172A] dark:text-white leading-none">
+                  {metabolism.calorieTarget}
+                </span>
+                <span className="mt-1 text-[11px] font-medium text-[#475569] dark:text-[#A1A1AA]">
+                  kcal / dia
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Accessible Macro Legend Breakdown */}
@@ -956,54 +1533,12 @@ export const DashboardCharts: React.FC<DashboardChartsProps> = ({
             </h3>
           </div>
 
-          <div
-            role="tablist"
-            aria-label="Alternar visualização de equilíbrio muscular"
-            className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#F1F5F9] dark:bg-[#0B0B0D] border border-[#E2E8F0] dark:border-[#26262B]"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={balanceView === "radar"}
-              onClick={() => setBalanceView("radar")}
-              className={`relative min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                balanceView === "radar"
-                  ? "text-white"
-                  : "text-[#475569] dark:text-[#A1A1AA] hover:text-[#0F172A] dark:hover:text-white"
-              }`}
-            >
-              {balanceView === "radar" && (
-                <motion.span
-                  layoutId="bianco-chart-balance-pill"
-                  transition={NAV_SPRING}
-                  aria-hidden="true"
-                  className="absolute inset-0 rounded-lg bg-[#FF6B00]"
-                />
-              )}
-              <span className="relative z-10">Radar</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={balanceView === "bars"}
-              onClick={() => setBalanceView("bars")}
-              className={`relative min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                balanceView === "bars"
-                  ? "text-white"
-                  : "text-[#475569] dark:text-[#A1A1AA] hover:text-[#0F172A] dark:hover:text-white"
-              }`}
-            >
-              {balanceView === "bars" && (
-                <motion.span
-                  layoutId="bianco-chart-balance-pill"
-                  transition={NAV_SPRING}
-                  aria-hidden="true"
-                  className="absolute inset-0 rounded-lg bg-[#FF6B00]"
-                />
-              )}
-              <span className="relative z-10">Barras</span>
-            </button>
-          </div>
+          <ChartTypeSelector
+            value={balanceView}
+            onChange={setBalanceView}
+            options={BALANCE_TYPE_OPTIONS}
+            ariaLabel="Escolher tipo de gráfico de equilíbrio muscular"
+          />
         </div>
 
         <div className="mt-4 h-[230px] w-full">
@@ -1027,7 +1562,11 @@ export const DashboardCharts: React.FC<DashboardChartsProps> = ({
                     <PolarGrid stroke={chartColors.gridStroke} />
                     <PolarAngleAxis
                       dataKey="muscle"
-                      tick={{ fill: chartColors.strongTickFill, fontSize: 11, fontWeight: 600 }}
+                      tick={{
+                        fill: chartColors.strongTickFill,
+                        fontSize: 11,
+                        fontWeight: 600,
+                      }}
                     />
                     <PolarRadiusAxis
                       angle={30}
@@ -1037,7 +1576,10 @@ export const DashboardCharts: React.FC<DashboardChartsProps> = ({
                     />
                     <Tooltip
                       contentStyle={chartColors.tooltipStyle}
-                      formatter={(val: unknown) => [`${Number(val) || 0} séries`, "Volume semanal"]}
+                      formatter={(val: unknown) => [
+                        `${Number(val) || 0} séries`,
+                        "Volume semanal",
+                      ]}
                     />
                     <Radar
                       name="Séries"
@@ -1049,7 +1591,7 @@ export const DashboardCharts: React.FC<DashboardChartsProps> = ({
                     />
                   </RadarChart>
                 </ResponsiveContainer>
-              ) : (
+              ) : balanceView === "bar" ? (
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart
                     data={muscleBalance.data}
@@ -1073,14 +1615,21 @@ export const DashboardCharts: React.FC<DashboardChartsProps> = ({
                       dataKey="muscle"
                       width={60}
                       stroke={chartColors.axisStroke}
-                      tick={{ fill: chartColors.strongTickFill, fontSize: 11, fontWeight: 600 }}
+                      tick={{
+                        fill: chartColors.strongTickFill,
+                        fontSize: 11,
+                        fontWeight: 600,
+                      }}
                       tickLine={false}
                       axisLine={false}
                     />
                     <Tooltip
                       cursor={{ fill: "rgba(255, 107, 0, 0.08)" }}
                       contentStyle={chartColors.tooltipStyle}
-                      formatter={(val: unknown) => [`${Number(val) || 0} séries`, "Na semana"]}
+                      formatter={(val: unknown) => [
+                        `${Number(val) || 0} séries`,
+                        "Na semana",
+                      ]}
                     />
                     <Bar
                       dataKey="series"
@@ -1090,6 +1639,107 @@ export const DashboardCharts: React.FC<DashboardChartsProps> = ({
                       barSize={18}
                     />
                   </BarChart>
+                </ResponsiveContainer>
+              ) : balanceView === "bar_vertical" ? (
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={muscleBalance.data}
+                    margin={{ top: 10, right: 12, left: 0, bottom: 2 }}
+                  >
+                    <CartesianGrid
+                      stroke={chartColors.gridStroke}
+                      strokeDasharray="3 3"
+                      vertical={false}
+                    />
+                    <XAxis
+                      dataKey="muscle"
+                      stroke={chartColors.axisStroke}
+                      tick={{ fill: chartColors.strongTickFill, fontSize: 11 }}
+                      tickLine={false}
+                      axisLine={false}
+                    />
+                    <YAxis
+                      width={34}
+                      stroke={chartColors.axisStroke}
+                      tick={{ fill: chartColors.tickFill, fontSize: 11 }}
+                      tickLine={false}
+                      axisLine={false}
+                    />
+                    <Tooltip
+                      cursor={{ fill: "rgba(255, 107, 0, 0.08)" }}
+                      contentStyle={chartColors.tooltipStyle}
+                      formatter={(val: unknown) => [
+                        `${Number(val) || 0} séries`,
+                        "Na semana",
+                      ]}
+                    />
+                    <Bar
+                      dataKey="series"
+                      fill="#FF6B00"
+                      fillOpacity={muscleBalance.isPreview ? 0.55 : 0.95}
+                      radius={[7, 7, 2, 2]}
+                      maxBarSize={36}
+                    />
+                  </BarChart>
+                </ResponsiveContainer>
+              ) : (
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart
+                    data={muscleBalance.data}
+                    margin={{ top: 10, right: 14, left: 0, bottom: 2 }}
+                  >
+                    <defs>
+                      <linearGradient
+                        id="dashBalanceAreaGrad"
+                        x1="0"
+                        y1="0"
+                        x2="0"
+                        y2="1"
+                      >
+                        <stop offset="5%" stopColor="#FF6B00" stopOpacity={0.35} />
+                        <stop offset="95%" stopColor="#FF6B00" stopOpacity={0.03} />
+                      </linearGradient>
+                    </defs>
+                    <CartesianGrid
+                      stroke={chartColors.gridStroke}
+                      strokeDasharray="3 3"
+                      vertical={false}
+                    />
+                    <XAxis
+                      dataKey="muscle"
+                      stroke={chartColors.axisStroke}
+                      tick={{ fill: chartColors.strongTickFill, fontSize: 11 }}
+                      tickLine={false}
+                      axisLine={false}
+                    />
+                    <YAxis
+                      width={34}
+                      stroke={chartColors.axisStroke}
+                      tick={{ fill: chartColors.tickFill, fontSize: 11 }}
+                      tickLine={false}
+                      axisLine={false}
+                    />
+                    <Tooltip
+                      contentStyle={chartColors.tooltipStyle}
+                      formatter={(val: unknown) => [
+                        `${Number(val) || 0} séries`,
+                        "Na semana",
+                      ]}
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="series"
+                      stroke="#FF6B00"
+                      strokeWidth={2.5}
+                      fill="url(#dashBalanceAreaGrad)"
+                      dot={{
+                        r: 4,
+                        fill: "#FF6B00",
+                        stroke: chartColors.donutStroke,
+                        strokeWidth: 2,
+                      }}
+                    />
+                  </AreaChart>
                 </ResponsiveContainer>
               )}
             </motion.div>
@@ -1119,6 +1769,14 @@ export const DashboardCharts: React.FC<DashboardChartsProps> = ({
           </button>
         </div>
       </motion.article>
+
+      {/* CHART 5 (Full Width): Evolução de Medidas Corporais (cm) */}
+      <MeasurementsEvolutionChart
+        measurements={state.measurements}
+        onActionClick={() => onNavigateTab("evolucao")}
+        actionLabel="Registrar medidas"
+        className="lg:col-span-2"
+      />
     </motion.section>
   );
 };

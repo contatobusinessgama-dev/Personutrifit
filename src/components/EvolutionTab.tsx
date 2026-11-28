@@ -1,6 +1,11 @@
 import React, { useMemo, useState } from "react";
 import {
+  Area,
+  AreaChart,
+  Bar,
+  BarChart,
   CartesianGrid,
+  ComposedChart,
   Legend,
   Line,
   LineChart,
@@ -28,11 +33,21 @@ import {
 } from "lucide-react";
 import { computeWeightLossStats } from "../data/achievements";
 import { useTheme } from "./ErrorBoundary";
+import { ChartTypeSelector } from "./ChartTypeSelector";
+import { MeasurementsEvolutionChart } from "./MeasurementsEvolutionChart";
 import { WeeklyPhotosCard } from "./WeeklyPhotosCard";
 import { getTodayIso } from "../hooks/useBiancoState";
 import { BiancoAppState, BodyMeasurement, StudentProfile, TabId } from "../types";
 
 type WeightChartPeriod = "30d" | "90d" | "all";
+type WeightChartType = "line" | "area" | "bar" | "composed";
+
+const WEIGHT_CHART_OPTIONS: { id: WeightChartType; label: string }[] = [
+  { id: "line", label: "Linha" },
+  { id: "area", label: "Área" },
+  { id: "bar", label: "Barras" },
+  { id: "composed", label: "Misto" },
+];
 
 interface EvolutionTabProps {
   state: BiancoAppState;
@@ -101,6 +116,8 @@ export const EvolutionTab: React.FC<EvolutionTabProps> = ({
   const [calfCm, setCalfCm] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
   const [chartPeriod, setChartPeriod] = useState<WeightChartPeriod>("all");
+  const [weightChartType, setWeightChartType] =
+    useState<WeightChartType>("line");
 
   const weightLossStats = useMemo(() => computeWeightLossStats(state), [state]);
 
@@ -609,142 +626,408 @@ export const EvolutionTab: React.FC<EvolutionTabProps> = ({
           aria-label="Gráfico de evolução de peso"
           className="xl:col-span-7 rounded-2xl bg-white dark:bg-[#151518] border border-[#E2E8F0] dark:border-[#26262B] shadow-sm dark:shadow-none p-5 flex flex-col justify-between gap-4"
         >
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <h2 className="text-lg font-bold text-[#0F172A] dark:text-white flex items-center gap-2">
-                <TrendingDown className="w-4 h-4 text-[#FF6B00]" />
-                <span>Progressão de Peso ao Longo do Tempo</span>
-              </h2>
-              <p className="text-xs text-[#475569] dark:text-[#A1A1AA]">
-                Evolução com base nas suas medições registradas em direção à meta de{" "}
-                <span className="font-mono text-[#0F172A] dark:text-white font-semibold tabular-nums">
-                  {state.profile.targetWeightKg} kg
-                </span>
-              </p>
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-bold text-[#0F172A] dark:text-white flex items-center gap-2">
+                  <TrendingDown className="w-4 h-4 text-[#FF6B00]" />
+                  <span>Progressão de Peso ao Longo do Tempo</span>
+                </h2>
+                <p className="text-xs text-[#475569] dark:text-[#A1A1AA]">
+                  Evolução com base nas suas medições registradas em direção à meta de{" "}
+                  <span className="font-mono text-[#0F172A] dark:text-white font-semibold tabular-nums">
+                    {state.profile.targetWeightKg} kg
+                  </span>
+                </p>
+              </div>
+
+              {/* Period Selector */}
+              <div className="flex items-center gap-1 self-start sm:self-auto rounded-xl bg-[#F8FAFC] dark:bg-[#0B0B0D] border border-[#E2E8F0] dark:border-[#26262B] p-1 shrink-0">
+                {(
+                  [
+                    { id: "30d", label: "30 dias" },
+                    { id: "90d", label: "90 dias" },
+                    { id: "all", label: "Tudo" },
+                  ] as { id: WeightChartPeriod; label: string }[]
+                ).map((p) => {
+                  const active = chartPeriod === p.id;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setChartPeriod(p.id)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                        active
+                          ? "bg-[#0F172A] dark:bg-white text-white dark:text-[#0F172A]"
+                          : "text-[#475569] dark:text-[#A1A1AA] hover:text-[#0F172A] dark:hover:text-white"
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
-            {/* Period Selector */}
-            <div className="flex items-center gap-1 self-start sm:self-auto rounded-xl bg-[#F8FAFC] dark:bg-[#0B0B0D] border border-[#E2E8F0] dark:border-[#26262B] p-1">
-              {(
-                [
-                  { id: "30d", label: "30 dias" },
-                  { id: "90d", label: "90 dias" },
-                  { id: "all", label: "Tudo" },
-                ] as { id: WeightChartPeriod; label: string }[]
-              ).map((p) => {
-                const active = chartPeriod === p.id;
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => setChartPeriod(p.id)}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
-                      active
-                        ? "bg-[#FF6B00] text-white"
-                        : "text-[#475569] dark:text-[#A1A1AA] hover:text-[#0F172A] dark:hover:text-white"
-                    }`}
-                  >
-                    {p.label}
-                  </button>
-                );
-              })}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-[#64748B] dark:text-[#A1A1AA]">
+                Tipo de gráfico
+              </span>
+              <ChartTypeSelector
+                value={weightChartType}
+                onChange={setWeightChartType}
+                options={WEIGHT_CHART_OPTIONS}
+                ariaLabel="Escolher tipo de gráfico de evolução de peso"
+              />
             </div>
           </div>
 
           <div className="w-full h-[275px]">
             <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={chartData} margin={{ top: 12, right: 16, left: 0, bottom: 5 }}>
-                <CartesianGrid
-                  stroke={chartColors.gridStroke}
-                  strokeDasharray="3 3"
-                  vertical={false}
-                />
-                <XAxis
-                  dataKey="dateLabel"
-                  stroke={chartColors.axisStroke}
-                  tick={{ fill: chartColors.tickFill, fontSize: 12 }}
-                  tickLine={false}
-                  axisLine={{ stroke: chartColors.gridStroke }}
-                />
-                <YAxis
-                  width={48}
-                  domain={yDomain}
-                  stroke={chartColors.axisStroke}
-                  tick={{ fill: chartColors.tickFill, fontSize: 12 }}
-                  tickLine={false}
-                  axisLine={false}
-                  unit="kg"
-                />
-                <Tooltip
-                  contentStyle={chartColors.tooltipStyle}
-                  labelStyle={chartColors.tooltipLabelStyle}
-                  labelFormatter={(_, payload) => {
-                    const row = payload?.[0]?.payload;
-                    if (!row) return "";
-                    const deltaLabel =
-                      row.deltaPrev === 0
-                        ? ""
-                        : ` (${row.deltaPrev > 0 ? "+" : ""}${row.deltaPrev.toFixed(1)} kg vs anterior)`;
-                    return `${row.fullDate}${deltaLabel}`;
-                  }}
-                  formatter={(value, name) => {
-                    const num = typeof value === "number" ? value : Number(value);
-                    const label =
-                      name === "meta" ? "Peso Meta" : "Peso Registrado";
-                    return [
-                      Number.isFinite(num) ? `${num.toFixed(1)} kg` : "—",
-                      label,
-                    ];
-                  }}
-                />
-                <Legend
-                  verticalAlign="top"
-                  height={28}
-                  iconType="circle"
-                  formatter={(value) => (
-                    <span className="text-xs font-semibold text-[#334155] dark:text-[#D4D4D8]">
-                      {value === "meta"
-                        ? `Peso Meta (${state.profile.targetWeightKg} kg)`
-                        : "Peso Registrado (kg)"}
-                    </span>
-                  )}
-                />
-                <ReferenceLine
-                  y={state.profile.targetWeightKg}
-                  stroke="#FF6B00"
-                  strokeDasharray="5 5"
-                  strokeOpacity={0.65}
-                />
-                <Line
-                  type="monotone"
-                  dataKey="meta"
-                  name="meta"
-                  stroke={chartColors.metaStroke}
-                  strokeWidth={1.75}
-                  strokeDasharray="4 4"
-                  dot={false}
-                  activeDot={false}
-                />
-                <Line
-                  type="monotone"
-                  dataKey="peso"
-                  name="peso"
-                  stroke="#FF6B00"
-                  strokeWidth={3}
-                  dot={{
-                    r: 4.5,
-                    fill: "#FF6B00",
-                    stroke: chartColors.dotStroke,
-                    strokeWidth: 2,
-                  }}
-                  activeDot={{
-                    r: 6.5,
-                    fill: chartColors.activeDotFill,
-                    stroke: "#FF6B00",
-                    strokeWidth: 2,
-                  }}
-                />
-              </LineChart>
+              {weightChartType === "line" ? (
+                <LineChart
+                  data={chartData}
+                  margin={{ top: 12, right: 16, left: 0, bottom: 5 }}
+                >
+                  <CartesianGrid
+                    stroke={chartColors.gridStroke}
+                    strokeDasharray="3 3"
+                    vertical={false}
+                  />
+                  <XAxis
+                    dataKey="dateLabel"
+                    stroke={chartColors.axisStroke}
+                    tick={{ fill: chartColors.tickFill, fontSize: 12 }}
+                    tickLine={false}
+                    axisLine={{ stroke: chartColors.gridStroke }}
+                  />
+                  <YAxis
+                    width={48}
+                    domain={yDomain}
+                    stroke={chartColors.axisStroke}
+                    tick={{ fill: chartColors.tickFill, fontSize: 12 }}
+                    tickLine={false}
+                    axisLine={false}
+                    unit="kg"
+                  />
+                  <Tooltip
+                    contentStyle={chartColors.tooltipStyle}
+                    labelStyle={chartColors.tooltipLabelStyle}
+                    labelFormatter={(_, payload) => {
+                      const row = payload?.[0]?.payload;
+                      if (!row) return "";
+                      const deltaLabel =
+                        row.deltaPrev === 0
+                          ? ""
+                          : ` (${row.deltaPrev > 0 ? "+" : ""}${row.deltaPrev.toFixed(1)} kg vs anterior)`;
+                      return `${row.fullDate}${deltaLabel}`;
+                    }}
+                    formatter={(value, name) => {
+                      const num =
+                        typeof value === "number" ? value : Number(value);
+                      const label =
+                        name === "meta" ? "Peso Meta" : "Peso Registrado";
+                      return [
+                        Number.isFinite(num) ? `${num.toFixed(1)} kg` : "—",
+                        label,
+                      ];
+                    }}
+                  />
+                  <Legend
+                    verticalAlign="top"
+                    height={28}
+                    iconType="circle"
+                    formatter={(value) => (
+                      <span className="text-xs font-semibold text-[#334155] dark:text-[#D4D4D8]">
+                        {value === "meta"
+                          ? `Peso Meta (${state.profile.targetWeightKg} kg)`
+                          : "Peso Registrado (kg)"}
+                      </span>
+                    )}
+                  />
+                  <ReferenceLine
+                    y={state.profile.targetWeightKg}
+                    stroke="#FF6B00"
+                    strokeDasharray="5 5"
+                    strokeOpacity={0.65}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="meta"
+                    name="meta"
+                    stroke={chartColors.metaStroke}
+                    strokeWidth={1.75}
+                    strokeDasharray="4 4"
+                    dot={false}
+                    activeDot={false}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="peso"
+                    name="peso"
+                    stroke="#FF6B00"
+                    strokeWidth={3}
+                    dot={{
+                      r: 4.5,
+                      fill: "#FF6B00",
+                      stroke: chartColors.dotStroke,
+                      strokeWidth: 2,
+                    }}
+                    activeDot={{
+                      r: 6.5,
+                      fill: chartColors.activeDotFill,
+                      stroke: "#FF6B00",
+                      strokeWidth: 2,
+                    }}
+                  />
+                </LineChart>
+              ) : weightChartType === "area" ? (
+                <AreaChart
+                  data={chartData}
+                  margin={{ top: 12, right: 16, left: 0, bottom: 5 }}
+                >
+                  <defs>
+                    <linearGradient
+                      id="evWeightAreaGrad"
+                      x1="0"
+                      y1="0"
+                      x2="0"
+                      y2="1"
+                    >
+                      <stop offset="5%" stopColor="#FF6B00" stopOpacity={0.35} />
+                      <stop offset="95%" stopColor="#FF6B00" stopOpacity={0.02} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid
+                    stroke={chartColors.gridStroke}
+                    strokeDasharray="3 3"
+                    vertical={false}
+                  />
+                  <XAxis
+                    dataKey="dateLabel"
+                    stroke={chartColors.axisStroke}
+                    tick={{ fill: chartColors.tickFill, fontSize: 12 }}
+                    tickLine={false}
+                    axisLine={{ stroke: chartColors.gridStroke }}
+                  />
+                  <YAxis
+                    width={48}
+                    domain={yDomain}
+                    stroke={chartColors.axisStroke}
+                    tick={{ fill: chartColors.tickFill, fontSize: 12 }}
+                    tickLine={false}
+                    axisLine={false}
+                    unit="kg"
+                  />
+                  <Tooltip
+                    contentStyle={chartColors.tooltipStyle}
+                    labelStyle={chartColors.tooltipLabelStyle}
+                    labelFormatter={(_, payload) => {
+                      const row = payload?.[0]?.payload;
+                      if (!row) return "";
+                      const deltaLabel =
+                        row.deltaPrev === 0
+                          ? ""
+                          : ` (${row.deltaPrev > 0 ? "+" : ""}${row.deltaPrev.toFixed(1)} kg vs anterior)`;
+                      return `${row.fullDate}${deltaLabel}`;
+                    }}
+                    formatter={(value, name) => {
+                      const num =
+                        typeof value === "number" ? value : Number(value);
+                      return [
+                        Number.isFinite(num) ? `${num.toFixed(1)} kg` : "—",
+                        name === "meta" ? "Peso Meta" : "Peso Registrado",
+                      ];
+                    }}
+                  />
+                  <Legend
+                    verticalAlign="top"
+                    height={28}
+                    iconType="circle"
+                    formatter={(value) => (
+                      <span className="text-xs font-semibold text-[#334155] dark:text-[#D4D4D8]">
+                        {value === "meta"
+                          ? `Peso Meta (${state.profile.targetWeightKg} kg)`
+                          : "Peso Registrado (kg)"}
+                      </span>
+                    )}
+                  />
+                  <ReferenceLine
+                    y={state.profile.targetWeightKg}
+                    stroke="#FF6B00"
+                    strokeDasharray="5 5"
+                    strokeOpacity={0.7}
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="peso"
+                    name="peso"
+                    stroke="#FF6B00"
+                    strokeWidth={2.75}
+                    fill="url(#evWeightAreaGrad)"
+                    dot={{
+                      r: 4,
+                      fill: "#FF6B00",
+                      stroke: chartColors.dotStroke,
+                      strokeWidth: 2,
+                    }}
+                  />
+                </AreaChart>
+              ) : weightChartType === "bar" ? (
+                <BarChart
+                  data={chartData}
+                  margin={{ top: 12, right: 16, left: 0, bottom: 5 }}
+                >
+                  <CartesianGrid
+                    stroke={chartColors.gridStroke}
+                    strokeDasharray="3 3"
+                    vertical={false}
+                  />
+                  <XAxis
+                    dataKey="dateLabel"
+                    stroke={chartColors.axisStroke}
+                    tick={{ fill: chartColors.tickFill, fontSize: 12 }}
+                    tickLine={false}
+                    axisLine={{ stroke: chartColors.gridStroke }}
+                  />
+                  <YAxis
+                    width={48}
+                    domain={yDomain}
+                    stroke={chartColors.axisStroke}
+                    tick={{ fill: chartColors.tickFill, fontSize: 12 }}
+                    tickLine={false}
+                    axisLine={false}
+                    unit="kg"
+                  />
+                  <Tooltip
+                    cursor={{ fill: "rgba(255, 107, 0, 0.08)" }}
+                    contentStyle={chartColors.tooltipStyle}
+                    labelStyle={chartColors.tooltipLabelStyle}
+                    labelFormatter={(_, payload) => {
+                      const row = payload?.[0]?.payload;
+                      return row ? row.fullDate : "";
+                    }}
+                    formatter={(value) => {
+                      const num =
+                        typeof value === "number" ? value : Number(value);
+                      return [
+                        Number.isFinite(num) ? `${num.toFixed(1)} kg` : "—",
+                        "Peso Registrado",
+                      ];
+                    }}
+                  />
+                  <Legend
+                    verticalAlign="top"
+                    height={28}
+                    iconType="circle"
+                    formatter={() => (
+                      <span className="text-xs font-semibold text-[#334155] dark:text-[#D4D4D8]">
+                        Peso Registrado (kg) · Meta {state.profile.targetWeightKg} kg
+                      </span>
+                    )}
+                  />
+                  <ReferenceLine
+                    y={state.profile.targetWeightKg}
+                    stroke="#10B981"
+                    strokeDasharray="5 5"
+                    strokeWidth={2}
+                  />
+                  <Bar
+                    dataKey="peso"
+                    name="peso"
+                    fill="#FF6B00"
+                    radius={[7, 7, 2, 2]}
+                    maxBarSize={38}
+                  />
+                </BarChart>
+              ) : (
+                <ComposedChart
+                  data={chartData}
+                  margin={{ top: 12, right: 16, left: 0, bottom: 5 }}
+                >
+                  <CartesianGrid
+                    stroke={chartColors.gridStroke}
+                    strokeDasharray="3 3"
+                    vertical={false}
+                  />
+                  <XAxis
+                    dataKey="dateLabel"
+                    stroke={chartColors.axisStroke}
+                    tick={{ fill: chartColors.tickFill, fontSize: 12 }}
+                    tickLine={false}
+                    axisLine={{ stroke: chartColors.gridStroke }}
+                  />
+                  <YAxis
+                    width={48}
+                    domain={yDomain}
+                    stroke={chartColors.axisStroke}
+                    tick={{ fill: chartColors.tickFill, fontSize: 12 }}
+                    tickLine={false}
+                    axisLine={false}
+                    unit="kg"
+                  />
+                  <Tooltip
+                    cursor={{ fill: "rgba(255, 107, 0, 0.08)" }}
+                    contentStyle={chartColors.tooltipStyle}
+                    labelStyle={chartColors.tooltipLabelStyle}
+                    labelFormatter={(_, payload) => {
+                      const row = payload?.[0]?.payload;
+                      return row ? row.fullDate : "";
+                    }}
+                    formatter={(value, name) => {
+                      const num =
+                        typeof value === "number" ? value : Number(value);
+                      return [
+                        Number.isFinite(num) ? `${num.toFixed(1)} kg` : "—",
+                        name === "meta" ? "Peso Meta" : "Peso Registrado",
+                      ];
+                    }}
+                  />
+                  <Legend
+                    verticalAlign="top"
+                    height={28}
+                    iconType="circle"
+                    formatter={(value) => (
+                      <span className="text-xs font-semibold text-[#334155] dark:text-[#D4D4D8]">
+                        {value === "meta"
+                          ? `Meta (${state.profile.targetWeightKg} kg)`
+                          : "Peso Registrado (kg)"}
+                      </span>
+                    )}
+                  />
+                  <Bar
+                    dataKey="peso"
+                    name="peso"
+                    fill="#FF6B00"
+                    fillOpacity={0.28}
+                    radius={[6, 6, 0, 0]}
+                    maxBarSize={34}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="meta"
+                    name="meta"
+                    stroke="#10B981"
+                    strokeWidth={1.75}
+                    strokeDasharray="4 4"
+                    dot={false}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="peso"
+                    name="peso"
+                    legendType="none"
+                    stroke="#FF6B00"
+                    strokeWidth={2.75}
+                    dot={{
+                      r: 4,
+                      fill: "#FF6B00",
+                      stroke: chartColors.dotStroke,
+                      strokeWidth: 2,
+                    }}
+                  />
+                </ComposedChart>
+              )}
             </ResponsiveContainer>
           </div>
 
@@ -975,6 +1258,19 @@ export const EvolutionTab: React.FC<EvolutionTabProps> = ({
           </form>
         </section>
       </div>
+
+      {/* Dedicated Body Measurements Evolution Chart (cm) with Chart Type Switcher */}
+      <MeasurementsEvolutionChart
+        measurements={state.measurements}
+        onActionClick={() => {
+          const input = document.getElementById("ev-chest");
+          if (input) {
+            input.scrollIntoView({ behavior: "smooth", block: "center" });
+            input.focus();
+          }
+        }}
+        actionLabel="Registrar nova medida"
+      />
 
       {/* Measurements History Table */}
       <section
