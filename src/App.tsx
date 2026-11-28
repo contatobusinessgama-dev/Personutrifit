@@ -1332,6 +1332,7 @@ export default function App() {
                     onDeleteWorkoutSession={deleteWorkoutSession}
                     onClearSavedPlan={clearSavedPlan}
                     onStartRest={startRestTimer}
+                    onNavigateTab={handleNavigateTab}
                     onToast={addToast}
                   />
                 )}

@@ -42,10 +42,12 @@ import {
   MuscleGroupId,
   StudentGoals,
   StudentProfile,
+  TabId,
 } from "../types";
 import { ExerciseCard } from "./ExerciseCard";
 import { ExerciseVisual } from "./ExerciseVisual";
 import { GoalSelector } from "./GoalSelector";
+import { PostureTipsCarousel } from "./PostureTipsCarousel";
 import {
   subscribeAppPreferences,
   syncCloudPreferencePatch,
@@ -239,6 +241,7 @@ interface WorkoutsTabProps {
   onDeleteWorkoutSession: (id: string) => void;
   onClearSavedPlan: () => void;
   onStartRest: (seconds: number) => void;
+  onNavigateTab?: (tab: TabId) => void;
   onToast: (message: string, tone?: "success" | "info" | "warning") => void;
 }
 
@@ -257,6 +260,7 @@ export const WorkoutsTab: React.FC<WorkoutsTabProps> = ({
   onDeleteWorkoutSession,
   onClearSavedPlan,
   onStartRest,
+  onNavigateTab,
   onToast,
 }) => {
   const [subTab, setSubTab] = useState<SubTab>(initialSubTab);
@@ -1153,6 +1157,16 @@ export const WorkoutsTab: React.FC<WorkoutsTabProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Carrossel Animado de Dicas de Postura conectado à Análise IA das Fotos de Evolução */}
+      <PostureTipsCarousel
+        onNavigateTab={onNavigateTab}
+        onSelectCombo={(comboId) => {
+          onSelectCombo(comboId);
+          setSubTab("combos");
+          onToast("Ficha correspondente ao foco postural selecionada!", "info");
+        }}
+      />
 
       {/* 3 Sub-tabs Segmented Control */}
       <div
