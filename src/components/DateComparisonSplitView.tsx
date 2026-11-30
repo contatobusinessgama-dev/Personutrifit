@@ -553,6 +553,7 @@ export const DateComparisonSplitView: React.FC<DateComparisonSplitViewProps> = (
                   }}
                 >
                   <AnnotatedProgressPhoto
+                    key={`split_after_${afterRecord.id}_${angle}`}
                     src={afterImg}
                     alt={`Depois - ${angleLabel} (${formatDateBr(afterRecord.date)})`}
                     traces={afterTraces}
@@ -575,6 +576,7 @@ export const DateComparisonSplitView: React.FC<DateComparisonSplitViewProps> = (
                   }}
                 >
                   <AnnotatedProgressPhoto
+                    key={`split_before_${beforeRecord.id}_${angle}`}
                     src={beforeImg}
                     alt={`Antes - ${angleLabel} (${formatDateBr(beforeRecord.date)})`}
                     traces={beforeTraces}

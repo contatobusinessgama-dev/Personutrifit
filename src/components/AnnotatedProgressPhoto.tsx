@@ -1436,6 +1436,13 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
     [traces]
   );
 
+  // Reset cached MediaPipe analysis immediately whenever the photo or angle changes (e.g. switching Semana 1 -> Semana 2)
+  useEffect(() => {
+    setHybridResult(null);
+    setDragDraftTraces(null);
+    setActiveDragId(null);
+  }, [src, angle]);
+
   // Run Hybrid MediaPipe Pose Landmarker + Image Segmenter pipeline asynchronously
   useEffect(() => {
     const img = imgRef.current;

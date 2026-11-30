@@ -221,15 +221,51 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
     "idle" | "syncing" | "synced" | "local"
   >("idle");
 
-  // AI Body Circumference Analysis, Permanent Photo Traces & Green Ideal Weight/Posture Shadow state
+  // AI Body Circumference Analysis, Permanent Photo Traces (all weeks) & Green Ideal Weight/Posture Shadow state
   const [isAnalyzingAi, setIsAnalyzingAi] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
-  const [showTraces, setShowTraces] = useState(true);
+  const [showTraces, setShowTraces] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem(
+        "bianco_show_horizontal_traces_all_weeks"
+      );
+      return saved === null ? true : saved === "true";
+    } catch {
+      return true;
+    }
+  });
   const [showIdealShadow, setShowIdealShadow] = useState(true);
   const [highlightedKey, setHighlightedKey] = useState<CircumferenceKey | null>(
     null
   );
   const [isDownloadingPng, setIsDownloadingPng] = useState(false);
+
+  const toggleShowTracesAllWeeks = () => {
+    setShowTraces((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(
+          "bianco_show_horizontal_traces_all_weeks",
+          String(next)
+        );
+      } catch {
+        // Ignore storage write errors
+      }
+      return next;
+    });
+  };
+
+  const enableShowTracesAllWeeks = () => {
+    setShowTraces(true);
+    try {
+      window.localStorage.setItem(
+        "bianco_show_horizontal_traces_all_weeks",
+        "true"
+      );
+    } catch {
+      // Ignore storage write errors
+    }
+  };
 
   // Adjustable MediaPipe segmentation threshold & edge refinement state (persisted in localStorage)
   const [edgeConfig, setEdgeConfig] = useState<EdgeDetectionConfig>(() =>
@@ -469,7 +505,6 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
     angle: PhotoAngle
   ): boolean => {
     if (!record?.photos?.[angle]) return false;
-    if (record.aiMeasurements?.bodyDetected === false) return false;
     const saved = record.aiMeasurements?.overlays?.[angle];
     return !saved || saved.length === 0;
   };
@@ -479,10 +514,9 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
     angle: PhotoAngle
   ): CircumferenceTraceLine[] => {
     if (!record?.photos?.[angle]) return [];
-    if (record.aiMeasurements?.bodyDetected === false) return [];
     const saved = record.aiMeasurements?.overlays?.[angle];
     if (saved && saved.length > 0) return saved;
-    if (record.aiMeasurements) {
+    if (record.aiMeasurements && record.aiMeasurements.bodyDetected !== false) {
       return buildFallbackTracesForAngle(angle, record.aiMeasurements);
     }
     const exactDateManual = measurements.find((m) => m.date === record.date);
@@ -1327,9 +1361,6 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
     compareBefore?.weightKg && compareAfter?.weightKg
       ? Number((compareAfter.weightKg - compareBefore.weightKg).toFixed(1))
       : null;
-  const compareHasOverlays =
-    getTracesForAngle(compareBefore, compareAngle).length > 0 ||
-    getTracesForAngle(compareAfter, compareAngle).length > 0;
 
   const highlightedFieldMeta = highlightedKey
     ? CIRCUMFERENCE_FIELDS.find((f) => f.key === highlightedKey)
@@ -1650,24 +1681,24 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                 <span>Sombra Verde: {showIdealShadow ? "ON" : "OFF"}</span>
               </button>
 
-              {compareHasOverlays && (
-                <button
-                  type="button"
-                  onClick={() => setShowTraces((prev) => !prev)}
-                  className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-bold border flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                    showTraces
-                      ? "bg-[#FF6B00]/12 border-[#FF6B00]/50 text-[#FF6B00]"
-                      : "bg-[#F8FAFC] dark:bg-[#0B0B0D] border-[#E2E8F0] dark:border-[#26262B] text-[#475569] dark:text-[#A1A1AA]"
-                  }`}
-                >
-                  {showTraces ? (
-                    <Eye className="w-3.5 h-3.5" />
-                  ) : (
-                    <EyeOff className="w-3.5 h-3.5" />
-                  )}
-                  <span>Traços na foto: {showTraces ? "ON" : "OFF"}</span>
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={toggleShowTracesAllWeeks}
+                className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-bold border flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  showTraces
+                    ? "bg-[#FF6B00]/12 border-[#FF6B00]/50 text-[#FF6B00]"
+                    : "bg-[#F8FAFC] dark:bg-[#0B0B0D] border-[#E2E8F0] dark:border-[#26262B] text-[#475569] dark:text-[#A1A1AA]"
+                }`}
+              >
+                {showTraces ? (
+                  <Eye className="w-3.5 h-3.5" />
+                ) : (
+                  <EyeOff className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  Traços horizontais (todas semanas): {showTraces ? "ON" : "OFF"}
+                </span>
+              </button>
             </div>
           </div>
 
@@ -1739,6 +1770,7 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                       <div className="aspect-[3/4] max-h-[460px] w-full flex items-center justify-center bg-[#0B0B0D]">
                         {imgSrc ? (
                           <AnnotatedProgressPhoto
+                            key={`compare_${tag}_${rec.id}_${compareAngle}`}
                             src={imgSrc}
                             alt={`${tag} - ${angleLabel} (${rec.weekLabel} - ${formatDateBr(
                               rec.date
@@ -1983,120 +2015,117 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
             </div>
           </div>
 
-          {/* Permanent Photo Overlay Controls Bar: Green Ideal Shadow + Circumference Traces */}
-          {activePhotoCount > 0 && (
-            <div className="px-3.5 py-2.5 rounded-xl bg-[#F8FAFC] dark:bg-[#111114] border border-[#E2E8F0] dark:border-[#26262B] flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-[#475569] dark:text-[#A1A1AA]">
-                <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-400">
+          {/* Permanent Photo Overlay Controls Bar: ALWAYS visible across ALL weeks (Semana 1, Semana 2, ...) */}
+          <div className="px-3.5 py-2.5 rounded-xl bg-[#F8FAFC] dark:bg-[#111114] border border-[#E2E8F0] dark:border-[#26262B] flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-[#475569] dark:text-[#A1A1AA]">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-400">
+                <span
+                  aria-hidden="true"
+                  className="w-3 h-2 rounded-xs bg-emerald-500/35 border border-emerald-500 shrink-0"
+                />
+                <span>Sombra Verde (Peso & Postura Ideal)</span>
+              </span>
+              {TRACE_LEGEND.map((item) => (
+                <span
+                  key={item.label}
+                  className="inline-flex items-center gap-1.5 font-medium"
+                >
                   <span
                     aria-hidden="true"
-                    className="w-3 h-2 rounded-xs bg-emerald-500/35 border border-emerald-500 shrink-0"
+                    className="w-3 h-1 rounded-full shrink-0"
+                    style={{ backgroundColor: item.color }}
                   />
-                  <span>Sombra Verde (Peso & Postura Ideal)</span>
+                  <span>{item.label}</span>
                 </span>
-                {activeOverlayCount > 0 &&
-                  TRACE_LEGEND.map((item) => (
-                    <span
-                      key={item.label}
-                      className="inline-flex items-center gap-1.5 font-medium"
-                    >
-                      <span
-                        aria-hidden="true"
-                        className="w-3 h-1 rounded-full shrink-0"
-                        style={{ backgroundColor: item.color }}
-                      />
-                      <span>{item.label}</span>
-                    </span>
-                  ))}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                {highlightedFieldMeta && (
-                  <button
-                    type="button"
-                    onClick={() => setHighlightedKey(null)}
-                    className="min-h-[30px] px-2.5 py-1 rounded-lg bg-[#FF6B00]/12 border border-[#FF6B00]/40 text-[#FF6B00] text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                  >
-                    <span>
-                      {highlightedFieldMeta.shortLabel}
-                      {est
-                        ? `: ${est[highlightedFieldMeta.key].toFixed(1)} cm`
-                        : " (destacado)"}
-                    </span>
-                    <X className="w-3 h-3" />
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => setShowIdealShadow((prev) => !prev)}
-                  className={`min-h-[32px] px-3 py-1 rounded-lg text-xs font-bold border inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                    showIdealShadow
-                      ? "bg-emerald-600 text-white border-emerald-600"
-                      : "bg-white dark:bg-[#151518] text-[#475569] dark:text-[#A1A1AA] border-[#E2E8F0] dark:border-[#26262B]"
-                  }`}
-                >
-                  <Target className="w-3.5 h-3.5" />
-                  <span>Sombra Verde: {showIdealShadow ? "ON" : "OFF"}</span>
-                </button>
-
-                {activeOverlayCount > 0 && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setShowTraces((prev) => !prev)}
-                      className={`min-h-[32px] px-3 py-1 rounded-lg text-xs font-bold border inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                        showTraces
-                          ? "bg-[#0F172A] dark:bg-white text-white dark:text-[#0F172A] border-[#0F172A] dark:border-white"
-                          : "bg-white dark:bg-[#151518] text-[#475569] dark:text-[#A1A1AA] border-[#E2E8F0] dark:border-[#26262B]"
-                      }`}
-                    >
-                      {showTraces ? (
-                        <Eye className="w-3.5 h-3.5" />
-                      ) : (
-                        <EyeOff className="w-3.5 h-3.5" />
-                      )}
-                      <span>Traços na foto: {showTraces ? "ON" : "OFF"}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsCalibratingHandles((prev) => !prev);
-                        if (!showTraces) setShowTraces(true);
-                      }}
-                      className={`min-h-[32px] px-3 py-1 rounded-lg text-xs font-bold border inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                        isCalibratingHandles
-                          ? "bg-amber-500 text-white border-amber-500"
-                          : "bg-white dark:bg-[#151518] text-[#0F172A] dark:text-white border-[#E2E8F0] dark:border-[#26262B] hover:border-amber-500"
-                      }`}
-                    >
-                      <Crosshair className="w-3.5 h-3.5" />
-                      <span>
-                        {isCalibratingHandles
-                          ? "Calibração: ON"
-                          : "Calibrar Pontos"}
-                      </span>
-                    </button>
-                  </>
-                )}
-
-                <button
-                  type="button"
-                  aria-expanded={showEdgeControls}
-                  onClick={() => setShowEdgeControls((prev) => !prev)}
-                  className={`min-h-[32px] px-3 py-1 rounded-lg text-xs font-bold border inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                    showEdgeControls || edgeConfig.showEdgeMap
-                      ? "bg-[#FF6B00] text-white border-[#FF6B00]"
-                      : "bg-white dark:bg-[#151518] text-[#0F172A] dark:text-white border-[#E2E8F0] dark:border-[#26262B] hover:border-[#FF6B00]"
-                  }`}
-                >
-                  <SlidersHorizontal className="w-3.5 h-3.5" />
-                  <span>Ajustar Bordas</span>
-                </button>
-              </div>
+              ))}
             </div>
-          )}
+
+            <div className="flex flex-wrap items-center gap-2">
+              {highlightedFieldMeta && (
+                <button
+                  type="button"
+                  onClick={() => setHighlightedKey(null)}
+                  className="min-h-[30px] px-2.5 py-1 rounded-lg bg-[#FF6B00]/12 border border-[#FF6B00]/40 text-[#FF6B00] text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <span>
+                    {highlightedFieldMeta.shortLabel}
+                    {est
+                      ? `: ${est[highlightedFieldMeta.key].toFixed(1)} cm`
+                      : " (destacado)"}
+                  </span>
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setShowIdealShadow((prev) => !prev)}
+                className={`min-h-[32px] px-3 py-1 rounded-lg text-xs font-bold border inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  showIdealShadow
+                    ? "bg-emerald-600 text-white border-emerald-600"
+                    : "bg-white dark:bg-[#151518] text-[#475569] dark:text-[#A1A1AA] border-[#E2E8F0] dark:border-[#26262B]"
+                }`}
+              >
+                <Target className="w-3.5 h-3.5" />
+                <span>Sombra Verde: {showIdealShadow ? "ON" : "OFF"}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={toggleShowTracesAllWeeks}
+                title="Exibe ou oculta os traços horizontais de circunferência em todas as semanas"
+                className={`min-h-[32px] px-3 py-1 rounded-lg text-xs font-bold border inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  showTraces
+                    ? "bg-[#0F172A] dark:bg-white text-white dark:text-[#0F172A] border-[#0F172A] dark:border-white"
+                    : "bg-white dark:bg-[#151518] text-[#475569] dark:text-[#A1A1AA] border-[#E2E8F0] dark:border-[#26262B]"
+                }`}
+              >
+                {showTraces ? (
+                  <Eye className="w-3.5 h-3.5" />
+                ) : (
+                  <EyeOff className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  Traços horizontais (todas semanas): {showTraces ? "ON" : "OFF"}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={activePhotoCount === 0}
+                onClick={() => {
+                  setIsCalibratingHandles((prev) => !prev);
+                  if (!showTraces) enableShowTracesAllWeeks();
+                }}
+                className={`min-h-[32px] px-3 py-1 rounded-lg text-xs font-bold border inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed ${
+                  isCalibratingHandles
+                    ? "bg-amber-500 text-white border-amber-500"
+                    : "bg-white dark:bg-[#151518] text-[#0F172A] dark:text-white border-[#E2E8F0] dark:border-[#26262B] hover:border-amber-500"
+                }`}
+              >
+                <Crosshair className="w-3.5 h-3.5" />
+                <span>
+                  {isCalibratingHandles
+                    ? "Calibração: ON"
+                    : "Calibrar Pontos"}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                aria-expanded={showEdgeControls}
+                onClick={() => setShowEdgeControls((prev) => !prev)}
+                className={`min-h-[32px] px-3 py-1 rounded-lg text-xs font-bold border inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  showEdgeControls || edgeConfig.showEdgeMap
+                    ? "bg-[#FF6B00] text-white border-[#FF6B00]"
+                    : "bg-white dark:bg-[#151518] text-[#0F172A] dark:text-white border-[#E2E8F0] dark:border-[#26262B] hover:border-[#FF6B00]"
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>Ajustar Bordas</span>
+              </button>
+            </div>
+          </div>
 
           {/* MediaPipe Pose + Segmentation Threshold Calibration Panel */}
           {activePhotoCount > 0 && showEdgeControls && (
@@ -2348,6 +2377,7 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                   <div className="relative aspect-[3/4] w-full overflow-hidden">
                     {photoSrc ? (
                       <AnnotatedProgressPhoto
+                        key={`${activeRecord.id}_${slot.key}`}
                         src={photoSrc}
                         alt={`Foto ${slot.label} - ${activeRecord.weekLabel} (${formatDateBr(
                           photoDate
@@ -2517,7 +2547,7 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                       type="button"
                       onClick={() => {
                         if (activeOverlayCount > 0) {
-                          setShowTraces(true);
+                          enableShowTracesAllWeeks();
                           setHighlightedKey((prev) =>
                             prev === zone.key ? null : zone.key
                           );
@@ -2638,9 +2668,10 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                 <div className="rounded-xl bg-amber-50/80 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/60 px-4 py-3 flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200">
                   <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                   <p>
-                    <strong>Corpo inteiro não identificado com clareza na imagem:</strong>{" "}
-                    os traços de circunferência sobre a foto foram ocultados para evitar marcações imprecisas. Envie uma foto de corpo inteiro bem iluminada (Frente, Lado ou Costas) e clique em{" "}
-                    <strong>Recalcular Traços e Análise IA</strong>.
+                    <strong>Aviso de enquadramento da IA:</strong>{" "}
+                    os traços horizontais continuam ativos automaticamente via MediaPipe — use{" "}
+                    <strong>Calibrar Pontos</strong> para ajustar qualquer linha diretamente na pele ou clique em{" "}
+                    <strong>Recalcular Traços e Análise IA</strong> com uma foto de corpo inteiro bem iluminada.
                   </p>
                 </div>
               )}
@@ -3098,24 +3129,22 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
                   <span>Sombra {showIdealShadow ? "ON" : "OFF"}</span>
                 </button>
 
-                {getTracesForAngle(activeRecord, lightboxAngle).length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setShowTraces((prev) => !prev)}
-                    className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                      showTraces
-                        ? "bg-[#FF6B00] text-white"
-                        : "bg-white/10 text-[#D4D4D8] hover:bg-white/20"
-                    }`}
-                  >
-                    {showTraces ? (
-                      <Eye className="w-3.5 h-3.5" />
-                    ) : (
-                      <EyeOff className="w-3.5 h-3.5" />
-                    )}
-                    <span>Traços {showTraces ? "ON" : "OFF"}</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={toggleShowTracesAllWeeks}
+                  className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                    showTraces
+                      ? "bg-[#FF6B00] text-white"
+                      : "bg-white/10 text-[#D4D4D8] hover:bg-white/20"
+                  }`}
+                >
+                  {showTraces ? (
+                    <Eye className="w-3.5 h-3.5" />
+                  ) : (
+                    <EyeOff className="w-3.5 h-3.5" />
+                  )}
+                  <span>Traços {showTraces ? "ON" : "OFF"}</span>
+                </button>
 
                 <button
                   type="button"
@@ -3155,6 +3184,7 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
 
             <div className="bg-black flex-1 min-h-[320px] h-[62vh] max-h-[62vh] w-full overflow-hidden">
               <AnnotatedProgressPhoto
+                key={`lightbox_${activeRecord.id}_${lightboxAngle}`}
                 src={activeRecord.photos[lightboxAngle]!}
                 alt={`Foto ampliada ${lightboxAngle}`}
                 traces={getTracesForAngle(activeRecord, lightboxAngle)}
