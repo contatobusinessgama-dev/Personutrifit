@@ -23,6 +23,7 @@ import {
   Scale,
 } from "lucide-react";
 import { useTheme } from "./ErrorBoundary";
+import { CircumferenceRadarChart } from "./CircumferenceRadarChart";
 import { ExecutiveChartTooltip } from "./ExecutiveChartTooltip";
 import { MeasurementsEvolutionChart } from "./MeasurementsEvolutionChart";
 import { EXERCISE_MAP } from "../data/exercises";
@@ -1233,7 +1234,15 @@ export const DashboardCharts: React.FC<DashboardChartsProps> = ({
         </div>
       </motion.article>
 
-      {/* CHART 5 (Full Width): Evolução de Medidas Corporais (cm) */}
+      {/* CHART 5 (Full Width): Radar de Circunferências (Última Medição vs Base Inicial) */}
+      <CircumferenceRadarChart
+        measurements={state.measurements}
+        primaryGoal={state.goals.primary}
+        onActionClick={() => onNavigateTab("evolucao")}
+        className="lg:col-span-2"
+      />
+
+      {/* CHART 6 (Full Width): Evolução de Medidas Corporais (cm) */}
       <MeasurementsEvolutionChart
         measurements={state.measurements}
         onActionClick={() => onNavigateTab("evolucao")}
