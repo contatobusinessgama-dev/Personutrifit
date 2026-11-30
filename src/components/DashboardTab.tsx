@@ -47,6 +47,7 @@ import {
 import { AchievementsFeed } from "./AchievementsFeed";
 import { AppFeaturesGuideCard } from "./AppFeaturesGuideCard";
 import { DashboardCharts } from "./DashboardCharts";
+import { EvolutionDiagnosticReport } from "./EvolutionDiagnosticReport";
 import { GoalSelector } from "./GoalSelector";
 import { HydrationMascotBadge } from "./HydrationAvatar";
 import { StudentAvatar } from "./StudentAvatar";
@@ -1001,6 +1002,16 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
           <span>Outra dica</span>
         </button>
       </motion.section>
+
+      {/* 4.5 RIGOROUS EVOLUTION DIAGNOSTIC REPORT (STRENGTHS, WEAKNESSES & ACTION PLAN) ABOVE CHARTS & RECORDS */}
+      <motion.div variants={dashboardSectionVariants}>
+        <EvolutionDiagnosticReport
+          state={state}
+          metabolism={metabolism}
+          streakDays={streakDays}
+          onNavigateTab={onNavigateTab}
+        />
+      </motion.div>
 
       {/* 5. ORGANIZED PROGRESS HUB (CLEAN 4-TAB SWITCHER — ZERO ENDLESS SCROLL CLUTTER) */}
       <motion.section

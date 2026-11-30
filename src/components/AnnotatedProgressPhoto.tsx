@@ -5,6 +5,7 @@ import {
   estimateCircumferenceCmFromSpan,
   HybridBodyAnalysisResult,
 } from "../utils/mediapipeBodyVision";
+import { BodyMeasurement } from "../types";
 import {
   AiBodyMeasurementsEstimate,
   CircumferenceKey,
@@ -469,6 +470,62 @@ export function buildFallbackTracesForAngle(
       y: 830,
     },
   ];
+}
+
+/**
+ * Generates anthropometric baseline seed traces for ANY photo date that does not yet have
+ * saved Gemini AI measurements. MediaPipe immediately snaps these seeds to the exact skin
+ * contour of that specific photo and recalculates real visual cm from the segmented span.
+ */
+export function buildAutoSeedTracesForAngle(
+  angle: PhotoAngle,
+  weightKg: number,
+  heightCm: number,
+  sex: "M" | "F",
+  refMeasurement?: BodyMeasurement
+): CircumferenceTraceLine[] {
+  const safeW = clamp(Number(weightKg) || 78, 38, 240);
+  const safeH = clamp(Number(heightCm) || 172, 130, 225);
+  const bmi = safeW / Math.pow(safeH / 100, 2);
+  const scale = clamp(Math.sqrt(bmi / 24.5), 0.78, 1.48);
+  const isFemale = sex === "F";
+
+  const pick = (v: number | undefined, fallback: number): number =>
+    typeof v === "number" && Number.isFinite(v) && v > 0
+      ? Number(v.toFixed(1))
+      : Number(fallback.toFixed(1));
+
+  const syntheticEst: AiBodyMeasurementsEstimate = {
+    bodyDetected: true,
+    neckCm: pick(refMeasurement?.neckCm, (isFemale ? 33.5 : 39.5) * scale),
+    chestCm: pick(refMeasurement?.chestCm, (isFemale ? 90 : 102) * scale),
+    waistCm: pick(refMeasurement?.waistCm, (isFemale ? 74 : 88) * scale),
+    abdomenCm: pick(refMeasurement?.abdomenCm, (isFemale ? 81 : 94) * scale),
+    hipCm: pick(refMeasurement?.hipCm, (isFemale ? 99 : 100) * scale),
+    armRightCm: pick(
+      refMeasurement?.armRightCm ?? refMeasurement?.armCm,
+      (isFemale ? 29 : 35) * scale
+    ),
+    armLeftCm: pick(
+      refMeasurement?.armLeftCm ?? refMeasurement?.armRightCm ?? refMeasurement?.armCm,
+      (isFemale ? 29 : 35) * scale
+    ),
+    thighRightCm: pick(
+      refMeasurement?.thighRightCm ?? refMeasurement?.thighCm,
+      (isFemale ? 56 : 58) * scale
+    ),
+    thighLeftCm: pick(
+      refMeasurement?.thighLeftCm ?? refMeasurement?.thighRightCm ?? refMeasurement?.thighCm,
+      (isFemale ? 56 : 58) * scale
+    ),
+    calfCm: pick(refMeasurement?.calfCm, (isFemale ? 35.5 : 38.5) * scale),
+    confidence: "media",
+    anglesAnalyzed: [angle],
+    visualSummary: "",
+    analyzedAt: "",
+  };
+
+  return buildFallbackTracesForAngle(angle, syntheticEst);
 }
 
 interface IdealGeometry {
@@ -1274,6 +1331,7 @@ interface AnnotatedProgressPhotoProps {
     totalTraces: number;
     engine?: "mediapipe" | "sobel-fallback";
   }) => void;
+  onAutoTracesMeasured?: (traces: CircumferenceTraceLine[]) => void;
   highlightedKey?: CircumferenceKey | null;
   onSelectTrace?: (key: CircumferenceKey) => void;
   onImageClick?: () => void;
@@ -1302,6 +1360,7 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
   editable = false,
   onTracesChange,
   onDetectionMeta,
+  onAutoTracesMeasured,
   highlightedKey = null,
   onSelectTrace,
   onImageClick,
@@ -1397,13 +1456,16 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
     }).then((res) => {
       if (cancelled || !res) return;
       setHybridResult(res);
-      if (onDetectionMeta && res.traces.length > 0) {
-        onDetectionMeta({
-          confidencePct: res.edgeConfidencePct,
-          snappedCount: res.snappedCount,
-          totalTraces: res.traces.length,
-          engine: res.engine,
-        });
+      if (res.traces.length > 0) {
+        onAutoTracesMeasured?.(res.traces);
+        if (onDetectionMeta) {
+          onDetectionMeta({
+            confidencePct: res.edgeConfidencePct,
+            snappedCount: res.snappedCount,
+            totalTraces: res.traces.length,
+            engine: res.engine,
+          });
+        }
       }
     });
 

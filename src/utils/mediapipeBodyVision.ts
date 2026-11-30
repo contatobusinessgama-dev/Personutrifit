@@ -1123,9 +1123,12 @@ export async function analyzeBodyWithHybridVision(params: {
 
   const getInitialCm = (key: CircumferenceKey, fallbackCm: number): number => {
     const ex = existingByKey.get(key);
-    if (ex && ex.cm > 0) return ex.cm;
-    const fromEst = aiMeasurements?.[key];
-    if (typeof fromEst === "number" && fromEst > 0) return fromEst;
+    if (ex?.manual && ex.cm > 0) return ex.cm;
+    if (aiMeasurements) {
+      if (ex && ex.cm > 0) return ex.cm;
+      const fromEst = aiMeasurements[key];
+      if (typeof fromEst === "number" && fromEst > 0) return fromEst;
+    }
     return fallbackCm;
   };
 
@@ -1137,162 +1140,160 @@ export async function analyzeBodyWithHybridVision(params: {
   }
 
   const specs: TraceSpec[] = [];
-  if (baseTraces.length > 0 || aiMeasurements) {
-    if (angle === "front") {
-      specs.push(
-        {
-          id: "armRightCm",
-          key: "armRightCm",
-          label: "Braço D",
-          existing: existingById.get("armRightCm") || existingByKey.get("armRightCm"),
-        },
-        {
-          id: "armLeftCm",
-          key: "armLeftCm",
-          label: "Braço E",
-          existing: existingById.get("armLeftCm") || existingByKey.get("armLeftCm"),
-        },
-        {
-          id: "neckCm",
-          key: "neckCm",
-          label: "Pescoço",
-          existing: existingById.get("neckCm") || existingByKey.get("neckCm"),
-        },
-        {
-          id: "chestCm",
-          key: "chestCm",
-          label: "Peito",
-          existing: existingById.get("chestCm") || existingByKey.get("chestCm"),
-        },
-        {
-          id: "waistCm",
-          key: "waistCm",
-          label: "Cintura",
-          existing: existingById.get("waistCm") || existingByKey.get("waistCm"),
-        },
-        {
-          id: "abdomenCm",
-          key: "abdomenCm",
-          label: "Abdômen",
-          existing: existingById.get("abdomenCm") || existingByKey.get("abdomenCm"),
-        },
-        {
-          id: "hipCm",
-          key: "hipCm",
-          label: "Quadril",
-          existing: existingById.get("hipCm") || existingByKey.get("hipCm"),
-        },
-        {
-          id: "thighRightCm",
-          key: "thighRightCm",
-          label: "Coxa D",
-          existing: existingById.get("thighRightCm") || existingByKey.get("thighRightCm"),
-        },
-        {
-          id: "thighLeftCm",
-          key: "thighLeftCm",
-          label: "Coxa E",
-          existing: existingById.get("thighLeftCm") || existingByKey.get("thighLeftCm"),
-        },
-        {
-          id: "calfRight",
-          key: "calfCm",
-          label: "Panturrilha D",
-          existing: existingById.get("calfRight"),
-        },
-        {
-          id: "calfLeft",
-          key: "calfCm",
-          label: "Panturrilha E",
-          existing: existingById.get("calfLeft") || existingByKey.get("calfCm"),
-        }
-      );
-    } else if (angle === "side") {
-      specs.push(
-        {
-          id: "chestCm",
-          key: "chestCm",
-          label: "Peito",
-          existing: existingById.get("chestCm") || existingByKey.get("chestCm"),
-        },
-        {
-          id: "waistCm",
-          key: "waistCm",
-          label: "Cintura",
-          existing: existingById.get("waistCm") || existingByKey.get("waistCm"),
-        },
-        {
-          id: "abdomenCm",
-          key: "abdomenCm",
-          label: "Abdômen",
-          existing: existingById.get("abdomenCm") || existingByKey.get("abdomenCm"),
-        },
-        {
-          id: "hipCm",
-          key: "hipCm",
-          label: "Quadril",
-          existing: existingById.get("hipCm") || existingByKey.get("hipCm"),
-        },
-        {
-          id: "thighRightCm",
-          key: "thighRightCm",
-          label: "Coxa",
-          existing: existingById.get("thighRightCm") || existingByKey.get("thighRightCm"),
-        },
-        {
-          id: "calfSide",
-          key: "calfCm",
-          label: "Panturrilha",
-          existing: existingById.get("calfSide") || existingByKey.get("calfCm"),
-        }
-      );
-    } else {
-      // 03 Costas
-      specs.push(
-        {
-          id: "chestCm",
-          key: "chestCm",
-          label: "Dorsal",
-          existing: existingById.get("chestCm") || existingByKey.get("chestCm"),
-        },
-        {
-          id: "waistCm",
-          key: "waistCm",
-          label: "Cintura",
-          existing: existingById.get("waistCm") || existingByKey.get("waistCm"),
-        },
-        {
-          id: "hipCm",
-          key: "hipCm",
-          label: "Quadril",
-          existing: existingById.get("hipCm") || existingByKey.get("hipCm"),
-        },
-        {
-          id: "thighRightCm",
-          key: "thighRightCm",
-          label: "Coxa D",
-          existing: existingById.get("thighRightCm") || existingByKey.get("thighRightCm"),
-        },
-        {
-          id: "thighLeftCm",
-          key: "thighLeftCm",
-          label: "Coxa E",
-          existing: existingById.get("thighLeftCm") || existingByKey.get("thighLeftCm"),
-        },
-        {
-          id: "calfRight",
-          key: "calfCm",
-          label: "Panturrilha D",
-          existing: existingById.get("calfRight"),
-        },
-        {
-          id: "calfLeft",
-          key: "calfCm",
-          label: "Panturrilha E",
-          existing: existingById.get("calfLeft") || existingByKey.get("calfCm"),
-        }
-      );
-    }
+  if (angle === "front") {
+    specs.push(
+      {
+        id: "armRightCm",
+        key: "armRightCm",
+        label: "Braço D",
+        existing: existingById.get("armRightCm") || existingByKey.get("armRightCm"),
+      },
+      {
+        id: "armLeftCm",
+        key: "armLeftCm",
+        label: "Braço E",
+        existing: existingById.get("armLeftCm") || existingByKey.get("armLeftCm"),
+      },
+      {
+        id: "neckCm",
+        key: "neckCm",
+        label: "Pescoço",
+        existing: existingById.get("neckCm") || existingByKey.get("neckCm"),
+      },
+      {
+        id: "chestCm",
+        key: "chestCm",
+        label: "Peito",
+        existing: existingById.get("chestCm") || existingByKey.get("chestCm"),
+      },
+      {
+        id: "waistCm",
+        key: "waistCm",
+        label: "Cintura",
+        existing: existingById.get("waistCm") || existingByKey.get("waistCm"),
+      },
+      {
+        id: "abdomenCm",
+        key: "abdomenCm",
+        label: "Abdômen",
+        existing: existingById.get("abdomenCm") || existingByKey.get("abdomenCm"),
+      },
+      {
+        id: "hipCm",
+        key: "hipCm",
+        label: "Quadril",
+        existing: existingById.get("hipCm") || existingByKey.get("hipCm"),
+      },
+      {
+        id: "thighRightCm",
+        key: "thighRightCm",
+        label: "Coxa D",
+        existing: existingById.get("thighRightCm") || existingByKey.get("thighRightCm"),
+      },
+      {
+        id: "thighLeftCm",
+        key: "thighLeftCm",
+        label: "Coxa E",
+        existing: existingById.get("thighLeftCm") || existingByKey.get("thighLeftCm"),
+      },
+      {
+        id: "calfRight",
+        key: "calfCm",
+        label: "Panturrilha D",
+        existing: existingById.get("calfRight"),
+      },
+      {
+        id: "calfLeft",
+        key: "calfCm",
+        label: "Panturrilha E",
+        existing: existingById.get("calfLeft") || existingByKey.get("calfCm"),
+      }
+    );
+  } else if (angle === "side") {
+    specs.push(
+      {
+        id: "chestCm",
+        key: "chestCm",
+        label: "Peito",
+        existing: existingById.get("chestCm") || existingByKey.get("chestCm"),
+      },
+      {
+        id: "waistCm",
+        key: "waistCm",
+        label: "Cintura",
+        existing: existingById.get("waistCm") || existingByKey.get("waistCm"),
+      },
+      {
+        id: "abdomenCm",
+        key: "abdomenCm",
+        label: "Abdômen",
+        existing: existingById.get("abdomenCm") || existingByKey.get("abdomenCm"),
+      },
+      {
+        id: "hipCm",
+        key: "hipCm",
+        label: "Quadril",
+        existing: existingById.get("hipCm") || existingByKey.get("hipCm"),
+      },
+      {
+        id: "thighRightCm",
+        key: "thighRightCm",
+        label: "Coxa",
+        existing: existingById.get("thighRightCm") || existingByKey.get("thighRightCm"),
+      },
+      {
+        id: "calfSide",
+        key: "calfCm",
+        label: "Panturrilha",
+        existing: existingById.get("calfSide") || existingByKey.get("calfCm"),
+      }
+    );
+  } else {
+    // 03 Costas
+    specs.push(
+      {
+        id: "chestCm",
+        key: "chestCm",
+        label: "Dorsal",
+        existing: existingById.get("chestCm") || existingByKey.get("chestCm"),
+      },
+      {
+        id: "waistCm",
+        key: "waistCm",
+        label: "Cintura",
+        existing: existingById.get("waistCm") || existingByKey.get("waistCm"),
+      },
+      {
+        id: "hipCm",
+        key: "hipCm",
+        label: "Quadril",
+        existing: existingById.get("hipCm") || existingByKey.get("hipCm"),
+      },
+      {
+        id: "thighRightCm",
+        key: "thighRightCm",
+        label: "Coxa D",
+        existing: existingById.get("thighRightCm") || existingByKey.get("thighRightCm"),
+      },
+      {
+        id: "thighLeftCm",
+        key: "thighLeftCm",
+        label: "Coxa E",
+        existing: existingById.get("thighLeftCm") || existingByKey.get("thighLeftCm"),
+      },
+      {
+        id: "calfRight",
+        key: "calfCm",
+        label: "Panturrilha D",
+        existing: existingById.get("calfRight"),
+      },
+      {
+        id: "calfLeft",
+        key: "calfCm",
+        label: "Panturrilha E",
+        existing: existingById.get("calfLeft") || existingByKey.get("calfCm"),
+      }
+    );
   }
 
   // Exact inter-leg midline separating left & right legs so thighs/calves NEVER merge!

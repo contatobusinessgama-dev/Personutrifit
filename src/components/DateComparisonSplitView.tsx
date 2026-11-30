@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeftRight,
   ChevronLeft,
@@ -108,6 +108,27 @@ export const DateComparisonSplitView: React.FC<DateComparisonSplitViewProps> = (
   const [afterOffsetY, setAfterOffsetY] = useState<number>(0);
   const [afterOffsetX, setAfterOffsetX] = useState<number>(0);
 
+  // Live MediaPipe measured traces for both dates so comparison works seamlessly on ALL dates (even without Gemini AI)
+  const [autoBeforeTraces, setAutoBeforeTraces] = useState<
+    CircumferenceTraceLine[]
+  >([]);
+  const [autoAfterTraces, setAutoAfterTraces] = useState<
+    CircumferenceTraceLine[]
+  >([]);
+
+  useEffect(() => {
+    setAutoBeforeTraces([]);
+  }, [beforeRecord.id, angle]);
+
+  useEffect(() => {
+    setAutoAfterTraces([]);
+  }, [afterRecord.id, angle]);
+
+  const effectiveBeforeTraces =
+    autoBeforeTraces.length > 0 ? autoBeforeTraces : beforeTraces;
+  const effectiveAfterTraces =
+    autoAfterTraces.length > 0 ? autoAfterTraces : afterTraces;
+
   const beforeImg = beforeRecord.photos[angle];
   const afterImg = afterRecord.photos[angle];
   const safeHeightCm = clamp(Number(heightCm) || 175, 130, 225);
@@ -127,13 +148,72 @@ export const DateComparisonSplitView: React.FC<DateComparisonSplitViewProps> = (
     return null;
   }, [beforeRecord.weightKg, afterRecord.weightKg]);
 
+  // Unified cm lookup per date: prefers saved AI/calibrated measurements, falls back to live MediaPipe visual trace cm
+  const { beforeCmMap, afterCmMap, isUsingVisualMediaPipeCm } = useMemo(() => {
+    const buildMap = (
+      record: WeeklyPhotoRecord,
+      tracesList: CircumferenceTraceLine[]
+    ): Partial<Record<CircumferenceKey, number>> => {
+      const map: Partial<Record<CircumferenceKey, number>> = {};
+      if (record.aiMeasurements) {
+        for (const f of circumferenceFields) {
+          const v = record.aiMeasurements[f.key];
+          if (typeof v === "number" && Number.isFinite(v) && v > 0) {
+            map[f.key] = v;
+          }
+        }
+      }
+      const calfVals: number[] = [];
+      for (const tr of tracesList) {
+        if (tr.cm <= 0) continue;
+        if (tr.key === "calfCm") {
+          calfVals.push(tr.cm);
+        } else if (typeof map[tr.key] !== "number") {
+          map[tr.key] = tr.cm;
+        }
+      }
+      if (typeof map.calfCm !== "number" && calfVals.length > 0) {
+        map.calfCm = Number(
+          (calfVals.reduce((a, b) => a + b, 0) / calfVals.length).toFixed(1)
+        );
+      }
+      return map;
+    };
+
+    const bMap = buildMap(beforeRecord, effectiveBeforeTraces);
+    const aMap = buildMap(afterRecord, effectiveAfterTraces);
+    const usingVisual =
+      !beforeRecord.aiMeasurements || !afterRecord.aiMeasurements;
+    return {
+      beforeCmMap: bMap,
+      afterCmMap: aMap,
+      isUsingVisualMediaPipeCm: usingVisual,
+    };
+  }, [
+    beforeRecord,
+    afterRecord,
+    effectiveBeforeTraces,
+    effectiveAfterTraces,
+    circumferenceFields,
+  ]);
+
+  const comparableFields = useMemo(
+    () =>
+      circumferenceFields.filter(
+        (f) =>
+          typeof beforeCmMap[f.key] === "number" &&
+          typeof afterCmMap[f.key] === "number"
+      ),
+    [circumferenceFields, beforeCmMap, afterCmMap]
+  );
+
   // Build anatomical ruler reference lines using real trace Y coordinates when present
   const rulerReferenceZones = useMemo(() => {
     const byKey = new Map<CircumferenceKey, number>();
-    for (const t of afterTraces) {
+    for (const t of effectiveAfterTraces) {
       byKey.set(t.key, t.y);
     }
-    for (const t of beforeTraces) {
+    for (const t of effectiveBeforeTraces) {
       if (!byKey.has(t.key)) {
         byKey.set(t.key, t.y);
       } else {
@@ -143,8 +223,8 @@ export const DateComparisonSplitView: React.FC<DateComparisonSplitViewProps> = (
 
     return DEFAULT_RULER_ZONES.map((z) => {
       const yNorm = clamp(byKey.get(z.key) ?? z.yNorm, 120, 880);
-      const beforeCm = beforeRecord.aiMeasurements?.[z.key];
-      const afterCm = afterRecord.aiMeasurements?.[z.key];
+      const beforeCm = beforeCmMap[z.key];
+      const afterCm = afterCmMap[z.key];
       const deltaCm =
         typeof beforeCm === "number" && typeof afterCm === "number"
           ? Number((afterCm - beforeCm).toFixed(1))
@@ -159,10 +239,10 @@ export const DateComparisonSplitView: React.FC<DateComparisonSplitViewProps> = (
       };
     });
   }, [
-    beforeTraces,
-    afterTraces,
-    beforeRecord.aiMeasurements,
-    afterRecord.aiMeasurements,
+    effectiveBeforeTraces,
+    effectiveAfterTraces,
+    beforeCmMap,
+    afterCmMap,
   ]);
 
   // Calibrated vertical centimeter ticks along the central measuring ruler (0 cm at head top -> heightCm at feet)
@@ -189,25 +269,31 @@ export const DateComparisonSplitView: React.FC<DateComparisonSplitViewProps> = (
     return ticks;
   }, [safeHeightCm]);
 
-  // Summary of core torso reduction/gain when both dates have measurements
+  // Summary of core torso reduction/gain when both dates have waist, abdomen & hip readings (AI or MediaPipe visual)
   const torsoSummary = useMemo(() => {
-    const b = beforeRecord.aiMeasurements;
-    const a = afterRecord.aiMeasurements;
-    if (!b || !a) return null;
-    const coreDelta = Number(
-      (
-        a.waistCm -
-        b.waistCm +
-        (a.abdomenCm - b.abdomenCm) +
-        (a.hipCm - b.hipCm)
-      ).toFixed(1)
-    );
+    const bw = beforeCmMap.waistCm;
+    const aw = afterCmMap.waistCm;
+    const ba = beforeCmMap.abdomenCm;
+    const aa = afterCmMap.abdomenCm;
+    const bh = beforeCmMap.hipCm;
+    const ah = afterCmMap.hipCm;
+    if (
+      typeof bw !== "number" ||
+      typeof aw !== "number" ||
+      typeof bh !== "number" ||
+      typeof ah !== "number"
+    ) {
+      return null;
+    }
+    const abdDelta =
+      typeof ba === "number" && typeof aa === "number" ? aa - ba : 0;
+    const coreDelta = Number((aw - bw + abdDelta + (ah - bh)).toFixed(1));
     return {
       coreDelta,
-      waistDelta: Number((a.waistCm - b.waistCm).toFixed(1)),
-      abdomenDelta: Number((a.abdomenCm - b.abdomenCm).toFixed(1)),
+      waistDelta: Number((aw - bw).toFixed(1)),
+      abdomenDelta: Number(abdDelta.toFixed(1)),
     };
-  }, [beforeRecord.aiMeasurements, afterRecord.aiMeasurements]);
+  }, [beforeCmMap, afterCmMap]);
 
   const updateSplitFromClientX = (clientX: number) => {
     const el = stageRef.current;
@@ -475,6 +561,7 @@ export const DateComparisonSplitView: React.FC<DateComparisonSplitViewProps> = (
                     idealConfig={afterIdealConfig}
                     aiMeasurements={afterRecord.aiMeasurements}
                     edgeConfig={edgeConfig}
+                    onAutoTracesMeasured={setAutoAfterTraces}
                     highlightedKey={highlightedKey}
                     compact
                   />
@@ -496,6 +583,7 @@ export const DateComparisonSplitView: React.FC<DateComparisonSplitViewProps> = (
                     idealConfig={beforeIdealConfig}
                     aiMeasurements={beforeRecord.aiMeasurements}
                     edgeConfig={edgeConfig}
+                    onAutoTracesMeasured={setAutoBeforeTraces}
                     highlightedKey={highlightedKey}
                     compact
                   />
@@ -791,6 +879,11 @@ export const DateComparisonSplitView: React.FC<DateComparisonSplitViewProps> = (
                 <h3 className="text-xs font-bold text-[#0F172A] dark:text-white flex items-center gap-1.5">
                   <Ruler className="w-3.5 h-3.5 text-[#FF6B00] shrink-0" />
                   <span>Circunferências na Régua</span>
+                  {isUsingVisualMediaPipeCm && comparableFields.length > 0 && (
+                    <span className="text-[10px] font-medium text-[#64748B] dark:text-[#A1A1AA]">
+                      · Leitura visual MediaPipe
+                    </span>
+                  )}
                 </h3>
                 <p className="text-[11px] text-[#64748B] dark:text-[#A1A1AA]">
                   Toque em uma região para destacar a linha de medição sobre as duas fotos.
@@ -807,11 +900,11 @@ export const DateComparisonSplitView: React.FC<DateComparisonSplitViewProps> = (
               )}
             </div>
 
-            {beforeRecord.aiMeasurements && afterRecord.aiMeasurements ? (
+            {comparableFields.length > 0 ? (
               <div className="divide-y divide-[#E2E8F0] dark:divide-[#26262B]">
-                {circumferenceFields.map((field) => {
-                  const beforeVal = beforeRecord.aiMeasurements![field.key];
-                  const afterVal = afterRecord.aiMeasurements![field.key];
+                {comparableFields.map((field) => {
+                  const beforeVal = beforeCmMap[field.key]!;
+                  const afterVal = afterCmMap[field.key]!;
                   const delta = Number((afterVal - beforeVal).toFixed(1));
                   const isGood = field.preferLower ? delta < 0 : delta > 0;
                   const isSelected = highlightedKey === field.key;

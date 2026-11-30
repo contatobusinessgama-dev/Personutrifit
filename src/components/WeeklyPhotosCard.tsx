@@ -58,6 +58,7 @@ import {
 } from "../utils/bodyEdgeDetection";
 import {
   AnnotatedProgressPhoto,
+  buildAutoSeedTracesForAngle,
   buildFallbackTracesForAngle,
   computeIdealBodyTarget,
   downloadAnnotatedPhotoPng,
@@ -467,9 +468,9 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
     record: WeeklyPhotoRecord | null | undefined,
     angle: PhotoAngle
   ): boolean => {
-    if (!record?.photos?.[angle] || !record.aiMeasurements) return false;
-    if (record.aiMeasurements.bodyDetected === false) return false;
-    const saved = record.aiMeasurements.overlays?.[angle];
+    if (!record?.photos?.[angle]) return false;
+    if (record.aiMeasurements?.bodyDetected === false) return false;
+    const saved = record.aiMeasurements?.overlays?.[angle];
     return !saved || saved.length === 0;
   };
 
@@ -477,11 +478,21 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
     record: WeeklyPhotoRecord | null | undefined,
     angle: PhotoAngle
   ): CircumferenceTraceLine[] => {
-    if (!record?.photos?.[angle] || !record.aiMeasurements) return [];
-    if (record.aiMeasurements.bodyDetected === false) return [];
-    const saved = record.aiMeasurements.overlays?.[angle];
+    if (!record?.photos?.[angle]) return [];
+    if (record.aiMeasurements?.bodyDetected === false) return [];
+    const saved = record.aiMeasurements?.overlays?.[angle];
     if (saved && saved.length > 0) return saved;
-    return buildFallbackTracesForAngle(angle, record.aiMeasurements);
+    if (record.aiMeasurements) {
+      return buildFallbackTracesForAngle(angle, record.aiMeasurements);
+    }
+    const exactDateManual = measurements.find((m) => m.date === record.date);
+    return buildAutoSeedTracesForAngle(
+      angle,
+      record.weightKg ?? currentWeightKg,
+      profile.heightCm,
+      profile.sex,
+      exactDateManual
+    );
   };
 
   const buildIdealConfig = (
@@ -1140,8 +1151,35 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
     angle: PhotoAngle,
     updatedTraces: CircumferenceTraceLine[]
   ) => {
-    if (!activeRecord?.aiMeasurements) return;
-    const current = activeRecord.aiMeasurements;
+    if (!activeRecord) return;
+
+    const findTraceVal = (key: CircumferenceKey, fallback: number): number => {
+      const manualMatch = updatedTraces.find((t) => t.key === key && t.manual);
+      if (manualMatch && manualMatch.cm > 0) return manualMatch.cm;
+      const anyMatch = updatedTraces.find((t) => t.key === key && t.cm > 0);
+      if (anyMatch) return anyMatch.cm;
+      return fallback;
+    };
+
+    const seedEst: AiBodyMeasurementsEstimate = activeRecord.aiMeasurements ?? {
+      bodyDetected: true,
+      neckCm: findTraceVal("neckCm", 39),
+      chestCm: findTraceVal("chestCm", 102),
+      waistCm: findTraceVal("waistCm", 88),
+      abdomenCm: findTraceVal("abdomenCm", 94),
+      hipCm: findTraceVal("hipCm", 100),
+      armRightCm: findTraceVal("armRightCm", 35),
+      armLeftCm: findTraceVal("armLeftCm", 35),
+      thighRightCm: findTraceVal("thighRightCm", 58),
+      thighLeftCm: findTraceVal("thighLeftCm", 58),
+      calfCm: findTraceVal("calfCm", 38),
+      confidence: "media",
+      anglesAnalyzed: [angle],
+      visualSummary:
+        "Medidas calibradas diretamente nos traços sobre a foto com base na sua altura.",
+      analyzedAt: new Date().toISOString(),
+    };
+    const current = seedEst;
 
     // Collect recalculated cm values from the dragged traces
     const updatedByKey = new Map<CircumferenceKey, number>();
@@ -1973,15 +2011,17 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                {highlightedFieldMeta && est && (
+                {highlightedFieldMeta && (
                   <button
                     type="button"
                     onClick={() => setHighlightedKey(null)}
                     className="min-h-[30px] px-2.5 py-1 rounded-lg bg-[#FF6B00]/12 border border-[#FF6B00]/40 text-[#FF6B00] text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                   >
                     <span>
-                      {highlightedFieldMeta.shortLabel}:{" "}
-                      {est[highlightedFieldMeta.key].toFixed(1)} cm
+                      {highlightedFieldMeta.shortLabel}
+                      {est
+                        ? `: ${est[highlightedFieldMeta.key].toFixed(1)} cm`
+                        : " (destacado)"}
                     </span>
                     <X className="w-3 h-3" />
                   </button>
