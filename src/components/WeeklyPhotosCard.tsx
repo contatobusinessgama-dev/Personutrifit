@@ -346,7 +346,8 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
   // Lightbox modal state
   const [lightboxAngle, setLightboxAngle] = useState<PhotoAngle | null>(null);
 
-  // Comparison mode state ("Comparativo de Datas")
+  // View modes: single week, all weeks gallery, or date comparison ("Comparativo de Datas")
+  const [showAllWeeksMode, setShowAllWeeksMode] = useState(false);
   const [compareMode, setCompareMode] = useState(false);
   const [compareLayout, setCompareLayout] = useState<"split" | "side-by-side">(
     "split"
@@ -799,6 +800,7 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
     const fresh = createWeekRecord(nextNum, currentWeightKg);
     setSelectedId(fresh.id);
     setCompareMode(false);
+    setShowAllWeeksMode(false);
     setHighlightedKey(null);
     setAiError(null);
     await persistUpdatedRecord(fresh);
@@ -1420,10 +1422,56 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {/* Global Toggle: Horizontal Measurement Reference Lines across ALL weeks */}
+          <button
+            type="button"
+            aria-pressed={showTraces}
+            onClick={toggleShowTracesAllWeeks}
+            title="Alternar visibilidade das linhas de referência horizontais globalmente nas fotos de todas as semanas"
+            className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold border flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              showTraces
+                ? "bg-[#0F172A] dark:bg-white text-white dark:text-[#0F172A] border-[#0F172A] dark:border-white"
+                : "bg-[#F8FAFC] dark:bg-[#0B0B0D] text-[#475569] dark:text-[#A1A1AA] border-[#E2E8F0] dark:border-[#26262B] hover:border-[#FF6B00]/60"
+            }`}
+          >
+            {showTraces ? (
+              <Eye className="w-3.5 h-3.5 text-[#FF6B00]" />
+            ) : (
+              <EyeOff className="w-3.5 h-3.5" />
+            )}
+            <span>
+              Linhas de referência: {showTraces ? "ON" : "OFF"}
+            </span>
+          </button>
+
+          {records.length >= 2 && (
+            <button
+              type="button"
+              onClick={() => {
+                setShowAllWeeksMode((prev) => !prev);
+                setCompareMode(false);
+                setHighlightedKey(null);
+              }}
+              className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold border flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                showAllWeeksMode && !compareMode
+                  ? "bg-[#0F172A] dark:bg-white text-white dark:text-[#0F172A] border-[#0F172A] dark:border-white"
+                  : "bg-[#F8FAFC] dark:bg-[#0B0B0D] text-[#0F172A] dark:text-white border-[#E2E8F0] dark:border-[#26262B] hover:border-[#FF6B00]/60"
+              }`}
+            >
+              <Columns2 className="w-3.5 h-3.5 text-[#FF6B00]" />
+              <span>
+                {showAllWeeksMode && !compareMode
+                  ? "Ver semana única"
+                  : `Todas as semanas (${records.length})`}
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => {
               setCompareMode((prev) => !prev);
+              setShowAllWeeksMode(false);
               setHighlightedKey(null);
             }}
             className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold border flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
@@ -1450,7 +1498,7 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
       </div>
 
       {/* Week Tabs Strip (sorted by date) */}
-      {records.length > 0 && !compareMode && (
+      {records.length > 0 && !compareMode && !showAllWeeksMode && (
         <div className="px-5 sm:px-6 py-3 border-b border-[#E2E8F0] dark:border-[#26262B] bg-[#F8FAFC] dark:bg-[#111114] flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-1.5">
             {records.map((rec) => {
@@ -1511,6 +1559,193 @@ export const WeeklyPhotosCard: React.FC<WeeklyPhotosCardProps> = ({
               className="aspect-[3/4] rounded-xl bg-[#F1F5F9] dark:bg-[#1C1C21] animate-pulse"
             />
           ))}
+        </div>
+      ) : showAllWeeksMode && !compareMode ? (
+        <div className="p-5 sm:p-6 space-y-6">
+          {/* Global Reference Controls Banner for All Weeks Gallery */}
+          <div className="px-3.5 py-2.5 rounded-xl bg-[#F8FAFC] dark:bg-[#111114] border border-[#E2E8F0] dark:border-[#26262B] flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-[#475569] dark:text-[#A1A1AA]">
+              <span className="font-bold text-[#0F172A] dark:text-white">
+                Linha do Tempo ({records.length} semanas)
+              </span>
+              {TRACE_LEGEND.map((item) => (
+                <span
+                  key={item.label}
+                  className="inline-flex items-center gap-1.5 font-medium"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="w-3 h-1 rounded-full shrink-0"
+                    style={{ backgroundColor: item.color }}
+                  />
+                  <span>{item.label}</span>
+                </span>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowIdealShadow((prev) => !prev)}
+                className={`min-h-[32px] px-3 py-1 rounded-lg text-xs font-bold border inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  showIdealShadow
+                    ? "bg-emerald-600 text-white border-emerald-600"
+                    : "bg-white dark:bg-[#151518] text-[#475569] dark:text-[#A1A1AA] border-[#E2E8F0] dark:border-[#26262B]"
+                }`}
+              >
+                <Target className="w-3.5 h-3.5" />
+                <span>Sombra Verde: {showIdealShadow ? "ON" : "OFF"}</span>
+              </button>
+
+              <button
+                type="button"
+                aria-pressed={showTraces}
+                onClick={toggleShowTracesAllWeeks}
+                className={`min-h-[32px] px-3 py-1 rounded-lg text-xs font-bold border inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  showTraces
+                    ? "bg-[#0F172A] dark:bg-white text-white dark:text-[#0F172A] border-[#0F172A] dark:border-white"
+                    : "bg-white dark:bg-[#151518] text-[#475569] dark:text-[#A1A1AA] border-[#E2E8F0] dark:border-[#26262B]"
+                }`}
+              >
+                {showTraces ? (
+                  <Eye className="w-3.5 h-3.5" />
+                ) : (
+                  <EyeOff className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  Traços horizontais (todas semanas): {showTraces ? "ON" : "OFF"}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-6">
+            {records.map((rec) => {
+              const filledCount = countPhotos(rec);
+              return (
+                <div
+                  key={`gallery_${rec.id}`}
+                  className="rounded-xl border border-[#E2E8F0] dark:border-[#26262B] bg-[#F8FAFC]/60 dark:bg-[#111114] overflow-hidden"
+                >
+                  <div className="px-4 py-3 border-b border-[#E2E8F0] dark:border-[#26262B] bg-white dark:bg-[#151518] flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
+                      <span className="font-extrabold text-[#0F172A] dark:text-white">
+                        {rec.weekLabel}
+                      </span>
+                      <span aria-hidden="true" className="text-[#94A3B8]">
+                        ·
+                      </span>
+                      <span className="font-mono tabular-nums text-[#475569] dark:text-[#A1A1AA]">
+                        {formatDateBr(rec.date)}
+                      </span>
+                      {typeof rec.weightKg === "number" && (
+                        <>
+                          <span aria-hidden="true" className="text-[#94A3B8]">
+                            ·
+                          </span>
+                          <span className="font-mono font-bold tabular-nums text-[#FF6B00]">
+                            {rec.weightKg.toFixed(1)} kg
+                          </span>
+                        </>
+                      )}
+                      <span aria-hidden="true" className="text-[#94A3B8]">
+                        ·
+                      </span>
+                      <span className="font-mono tabular-nums text-[#64748B] dark:text-[#A1A1AA]">
+                        {filledCount}/3 fotos
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedId(rec.id);
+                        setShowAllWeeksMode(false);
+                        setCompareMode(false);
+                      }}
+                      className="min-h-[30px] px-3 py-1 rounded-lg bg-[#F8FAFC] dark:bg-[#0B0B0D] hover:border-[#FF6B00] border border-[#E2E8F0] dark:border-[#26262B] text-xs font-bold text-[#0F172A] dark:text-white transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      Abrir semana
+                    </button>
+                  </div>
+
+                  <div className="p-4 grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                    {PHOTO_ANGLES.map((slot, idx) => {
+                      const imgSrc = rec.photos[slot.key];
+                      const slotTraces = getTracesForAngle(rec, slot.key);
+                      const useAutoFallback = isAngleUsingFallback(rec, slot.key);
+                      return (
+                        <div
+                          key={`gallery_${rec.id}_${slot.key}`}
+                          className="rounded-xl overflow-hidden border border-[#E2E8F0] dark:border-[#26262B] bg-[#0B0B0D] flex flex-col"
+                        >
+                          <div className="px-3 py-2 bg-white dark:bg-[#151518] border-b border-[#E2E8F0] dark:border-[#26262B] flex items-center justify-between text-xs">
+                            <span className="font-bold text-[#0F172A] dark:text-white">
+                              <span className="font-mono text-[#FF6B00] mr-1.5">
+                                0{idx + 1}
+                              </span>
+                              {slot.label}
+                            </span>
+                            {imgSrc && showTraces && slotTraces.length > 0 && (
+                              <span className="font-mono text-[10px] font-semibold tabular-nums text-[#FF6B00]">
+                                {slotTraces.length} traços
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="aspect-[3/4] w-full flex items-center justify-center bg-[#0B0B0D]">
+                            {imgSrc ? (
+                              <AnnotatedProgressPhoto
+                                key={`gallery_photo_${rec.id}_${slot.key}`}
+                                src={imgSrc}
+                                alt={`${rec.weekLabel} - ${slot.label} (${formatDateBr(
+                                  rec.photoDates?.[slot.key] || rec.date
+                                )})`}
+                                traces={slotTraces}
+                                usingFallbackTraces={useAutoFallback}
+                                showTraces={showTraces}
+                                idealConfig={buildIdealConfig(
+                                  slot.key,
+                                  rec.weightKg
+                                )}
+                                aiMeasurements={rec.aiMeasurements}
+                                edgeConfig={edgeConfig}
+                                highlightedKey={highlightedKey}
+                                onSelectTrace={(key) =>
+                                  setHighlightedKey((prev) =>
+                                    prev === key ? null : key
+                                  )
+                                }
+                                onImageClick={() => {
+                                  setSelectedId(rec.id);
+                                  setLightboxAngle(slot.key);
+                                }}
+                                compact
+                              />
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedId(rec.id);
+                                  setShowAllWeeksMode(false);
+                                }}
+                                className="px-4 py-6 text-center text-xs text-[#A1A1AA] hover:text-white transition-colors cursor-pointer"
+                              >
+                                Sem foto de <strong>{slot.label}</strong>
+                                <span className="block mt-1 text-[11px] text-[#FF6B00] font-semibold">
+                                  Clique para adicionar
+                                </span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       ) : compareMode ? (
         records.length < 2 || !compareBefore || !compareAfter ? (

@@ -1437,10 +1437,16 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
   );
 
   // Reset cached MediaPipe analysis immediately whenever the photo or angle changes (e.g. switching Semana 1 -> Semana 2)
+  // Also sync naturalSize if the browser served the image synchronously from cache (complete === true)
   useEffect(() => {
     setHybridResult(null);
     setDragDraftTraces(null);
     setActiveDragId(null);
+    const img = imgRef.current;
+    if (img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
+      setNaturalSize({ w: img.naturalWidth, h: img.naturalHeight });
+      setImgLoadedTick((t) => t + 1);
+    }
   }, [src, angle]);
 
   // Run Hybrid MediaPipe Pose Landmarker + Image Segmenter pipeline asynchronously
@@ -2057,6 +2063,20 @@ export const AnnotatedProgressPhoto: React.FC<AnnotatedProgressPhotoProps> = ({
                       transition: isDraggingThis ? "none" : "opacity 180ms ease",
                     }}
                   >
+                    {/* Subtle full-width horizontal measurement reference hairline across the photo */}
+                    {!isArm && (
+                      <line
+                        x1={0}
+                        y1={item.midY}
+                        x2={vbW}
+                        y2={item.midY}
+                        stroke={item.color}
+                        strokeOpacity={isHighlighted ? 0.58 : 0.24}
+                        strokeWidth={isHighlighted ? 2.4 : 1.4}
+                        strokeDasharray="6 8"
+                      />
+                    )}
+
                     {/* Caliper bar (dark halo + crisp dashed/solid accent line) */}
                     <line
                       x1={item.sx1}
