@@ -265,6 +265,7 @@ export const ExerciseLibraryTab: React.FC<ExerciseLibraryTabProps> = ({
           endpoint: "/api/ai/personal",
           message: prompt,
           history: [],
+          useSearch: false,
           signal: controller.signal,
           maxRetries: 3,
           baseDelayMs: 900,

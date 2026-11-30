@@ -120,7 +120,10 @@ function formatMeasurementsLine(m?: LatestMeasurementsContext | null): string {
   return `${parts.join(" | ")}${m.date ? ` (avaliado em ${m.date})` : ""}`;
 }
 
-export function buildPersonalSystemPrompt(ctx: PersonalContext): string {
+export function buildPersonalSystemPrompt(
+  ctx: PersonalContext,
+  useSearch: boolean = false
+): string {
   const firstName = getFirstName(ctx.studentName);
   const focuses =
     ctx.secondaryFocuses && ctx.secondaryFocuses.length > 0
@@ -137,6 +140,9 @@ export function buildPersonalSystemPrompt(ctx: PersonalContext): string {
     "- NUNCA mencione, sugira ou cite medicamentos emagrecedores, canetas emagrecedoras, remédios para perda de peso ou substâncias farmacológicas.",
     "- Prescreva exclusivamente exercícios reais de academia (máquinas articuladas, polias, halteres, barras, esteira inclinada, simulador de escada, bike, elíptico, funcional de academia).",
     "- Sempre respeite restrições ou desconfortos descritos nas observações do aluno (ex.: desconforto no joelho, lombar ou ombro), adaptando a escolha dos aparelhos com segurança.",
+    useSearch
+      ? "- BUSCA GOOGLE ATIVADA: Quando o aluno perguntar sobre evidências científicas recentes, biomecânica, prevenção/reabilitação articular, diretrizes de hipertrofia/cardio ou protocolos atuais de treinamento, consulte dados atualizados via Google Search para responder com precisão."
+      : "",
     "- Responda em português do Brasil, de forma direta, técnica, motivadora e escaneável com títulos claros e listas.",
     "",
     "PERFIL COMPLETO DO ALUNO (INJETADO AUTOMATICAMENTE):",
@@ -168,7 +174,10 @@ export function buildPersonalSystemPrompt(ctx: PersonalContext): string {
     .join("\n");
 }
 
-export function buildNutriSystemPrompt(ctx: NutriContext): string {
+export function buildNutriSystemPrompt(
+  ctx: NutriContext,
+  useSearch: boolean = false
+): string {
   const firstName = getFirstName(ctx.studentName);
   const focuses =
     ctx.secondaryFocuses && ctx.secondaryFocuses.length > 0
@@ -184,6 +193,9 @@ export function buildNutriSystemPrompt(ctx: NutriContext): string {
     "- NUNCA mencione, sugira ou cite medicamentos emagrecedores, remédios inibidores de apetite, canetas emagrecedoras ou substâncias farmacológicas.",
     "- Monte cardápios e estratégias usando ALIMENTOS REAIS BRASILEIROS acessíveis: ovos, peito de frango, patinho moído, tilápia/peixe, arroz, feijão, batata inglesa/doce, mandioca, tapioca, aveia, cuscuz, iogurte natural/desnatado, queijo minas/cottage, whey (opcional), frutas (banana, maçã, mamão, morango, melancia), legumes e folhas.",
     "- Informe sempre quantidades práticas (em gramas e medidas caseiras) coerentes com a meta calórica e de macronutrientes do aluno.",
+    useSearch
+      ? "- BUSCA GOOGLE ATIVADA: Quando o aluno perguntar sobre tabela nutricional de alimentos específicos (TACO/USDA), evidências atualizadas sobre suplementação natural (creatina, whey, cafeína, ômega-3, beta-alanina), índice glicêmico ou recomendações nutricionais esportivas recentes, consulte dados atualizados via Google Search para responder com precisão."
+      : "",
     "- Responda em português do Brasil, de forma prática, acolhedora, direta e bem organizada em Markdown.",
     "- EXCEÇÃO DE FORMATO: Quando a solicitação pedir explicitamente um JSON estruturado (como a extração da lista de compras semanal), retorne ESTRITAMENTE o JSON válido solicitado, sem saudação ou texto fora do JSON.",
     "",

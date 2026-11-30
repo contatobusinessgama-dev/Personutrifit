@@ -37,13 +37,18 @@ async function streamGeminiResponse(
   systemInstruction: string,
   history: ChatHistoryItem[],
   message: string,
-  preferredModel?: string
+  preferredModel?: string,
+  useSearch: boolean = true
 ) {
   const startedAt = Date.now();
+  const effectivePreferredModel = useSearch
+    ? preferredModel || "gemini-4-hydrogen"
+    : preferredModel;
+
   if (!hasGeminiApiKey()) {
     const parsed = formatFriendlyAiError(new Error("MISSING_API_KEY"), {
       endpoint,
-      model: preferredModel,
+      model: effectivePreferredModel,
       durationMs: Date.now() - startedAt,
     });
     res.status(parsed.status).json({
@@ -60,9 +65,10 @@ async function streamGeminiResponse(
   res.setHeader("Connection", "keep-alive");
 
   try {
-    const { model: usedModel } = await generateStreamWithFallback(
+    const { model: usedModel, sources } = await generateStreamWithFallback(
       {
-        preferredModel,
+        preferredModel: effectivePreferredModel,
+        useSearch,
         contents: mapContents(history, message),
         config: {
           systemInstruction,
@@ -74,12 +80,18 @@ async function streamGeminiResponse(
       endpoint
     );
 
-    res.write(`data: ${JSON.stringify({ done: true, model: usedModel })}\n\n`);
+    res.write(
+      `data: ${JSON.stringify({
+        done: true,
+        model: usedModel,
+        ...(sources.length > 0 ? { sources } : {}),
+      })}\n\n`
+    );
     res.end();
   } catch (err) {
     const parsed = formatFriendlyAiError(err, {
       endpoint,
-      model: preferredModel,
+      model: effectivePreferredModel,
       durationMs: Date.now() - startedAt,
     });
     res.write(
@@ -107,11 +119,12 @@ async function startServer() {
   });
 
   app.post("/api/ai/personal", async (req, res) => {
-    const { message, history, context, model } = req.body as {
+    const { message, history, context, model, useSearch } = req.body as {
       message?: string;
       history?: ChatHistoryItem[];
       context?: PersonalContext;
       model?: string;
+      useSearch?: boolean;
     };
 
     if (!message || !message.trim()) {
@@ -119,8 +132,10 @@ async function startServer() {
       return;
     }
 
+    const searchEnabled = useSearch !== false;
     const systemPrompt = buildPersonalSystemPrompt(
-      context || DEFAULT_PERSONAL_CONTEXT
+      context || DEFAULT_PERSONAL_CONTEXT,
+      searchEnabled
     );
 
     await streamGeminiResponse(
@@ -129,16 +144,18 @@ async function startServer() {
       systemPrompt,
       history || [],
       message.trim(),
-      model
+      model,
+      searchEnabled
     );
   });
 
   app.post("/api/ai/nutri", async (req, res) => {
-    const { message, history, context, model } = req.body as {
+    const { message, history, context, model, useSearch } = req.body as {
       message?: string;
       history?: ChatHistoryItem[];
       context?: NutriContext;
       model?: string;
+      useSearch?: boolean;
     };
 
     if (!message || !message.trim()) {
@@ -146,8 +163,10 @@ async function startServer() {
       return;
     }
 
+    const searchEnabled = useSearch !== false;
     const systemPrompt = buildNutriSystemPrompt(
-      context || DEFAULT_NUTRI_CONTEXT
+      context || DEFAULT_NUTRI_CONTEXT,
+      searchEnabled
     );
 
     await streamGeminiResponse(
@@ -156,7 +175,8 @@ async function startServer() {
       systemPrompt,
       history || [],
       message.trim(),
-      model
+      model,
+      searchEnabled
     );
   });
 

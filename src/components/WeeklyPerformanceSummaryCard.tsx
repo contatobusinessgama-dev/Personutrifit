@@ -413,6 +413,7 @@ export const WeeklyPerformanceSummaryCard: React.FC<
         endpoint: "/api/ai/personal",
         message: prompt,
         history: [],
+        useSearch: false,
         context: {
           studentName: state.profile.name,
           sex: state.profile.sex,

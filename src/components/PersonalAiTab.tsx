@@ -4,6 +4,7 @@ import {
   BookmarkPlus,
   Check,
   Dumbbell,
+  Globe,
   MessageSquare,
   ScanLine,
   Send,
@@ -15,6 +16,7 @@ import {
   BiancoAppState,
   BodyMeasurement,
   ChatMessage,
+  GroundingSource,
   MetabolicResult,
   StudentProfile,
   TabId,
@@ -30,6 +32,7 @@ import {
   isAbortedAiError,
 } from "../services/geminiService";
 import { AiStreamingFooter, AiTypingIndicator } from "./AiTypingIndicator";
+import { GroundingSourcesList } from "./GroundingSourcesList";
 import { PostureCorrectorPanel } from "./PostureCorrectorPanel";
 import { getFirstName } from "../utils/metabolism";
 
@@ -101,6 +104,7 @@ export const PersonalAiTab: React.FC<PersonalAiTabProps> = ({
   const [errorActionLabel, setErrorActionLabel] = useState<string>("Reconectar");
   const [lastFailedPrompt, setLastFailedPrompt] = useState<string | null>(null);
   const [savedMsgId, setSavedMsgId] = useState<string | null>(null);
+  const [useSearch, setUseSearch] = useState<boolean>(true);
   const endRef = useRef<HTMLDivElement>(null);
   const mountedRef = useRef(true);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -160,12 +164,14 @@ export const PersonalAiTab: React.FC<PersonalAiTabProps> = ({
     setLoadingPhase("waiting");
 
     let lastStreamedText = "";
+    let latestSources: GroundingSource[] = [];
 
     try {
       const finalText = await generateWithFallback({
         endpoint: "/api/ai/personal",
         message: trimmed,
         history: prevHistory,
+        useSearch,
         signal: controller.signal,
         maxRetries: 3,
         baseDelayMs: 900,
@@ -219,14 +225,32 @@ export const PersonalAiTab: React.FC<PersonalAiTabProps> = ({
             prev.map((m) => (m.id === assistantId ? { ...m, content: fullText } : m))
           );
         },
+        onSources: (sources) => {
+          latestSources = sources;
+          onSetChat((prev) =>
+            prev.map((m) =>
+              m.id === assistantId
+                ? { ...m, sources: sources.length > 0 ? sources : undefined }
+                : m
+            )
+          );
+        },
       });
       if (finalText.trim()) {
-        onPersistMessage({ ...placeholderMsg, content: finalText });
+        onPersistMessage({
+          ...placeholderMsg,
+          content: finalText,
+          ...(latestSources.length > 0 ? { sources: latestSources } : {}),
+        });
       }
     } catch (err) {
       if (isAbortedAiError(err)) {
         if (lastStreamedText.trim()) {
-          onPersistMessage({ ...placeholderMsg, content: lastStreamedText });
+          onPersistMessage({
+            ...placeholderMsg,
+            content: lastStreamedText,
+            ...(latestSources.length > 0 ? { sources: latestSources } : {}),
+          });
         } else {
           onSetChat((prev) => prev.filter((m) => m.id !== assistantId));
         }
@@ -581,15 +605,34 @@ export const PersonalAiTab: React.FC<PersonalAiTabProps> = ({
         aria-label="Conversa com Personal IA"
         className="rounded-2xl bg-white dark:bg-[#151518] border border-[#E2E8F0] dark:border-[#26262B] shadow-sm dark:shadow-none flex flex-col overflow-hidden"
       >
-        {hasPreviousHistory && (
-          <div className="px-4 py-2.5 border-b border-[#E2E8F0] dark:border-[#26262B] bg-[#F8FAFC] dark:bg-[#111114] flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[11px] font-medium text-[#475569] dark:text-[#A1A1AA]">
-              Histórico salvo ·{" "}
-              <strong className="font-mono tabular-nums text-[#0F172A] dark:text-white">
-                {previousMessagesCount}
-              </strong>{" "}
-              {previousMessagesCount === 1 ? "mensagem anterior" : "mensagens anteriores"}
-            </span>
+        <div className="px-4 py-2.5 border-b border-[#E2E8F0] dark:border-[#26262B] bg-[#F8FAFC] dark:bg-[#111114] flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setUseSearch((prev) => !prev)}
+              aria-pressed={useSearch}
+              title="Consultar dados científicos e diretrizes atualizadas via Google Search"
+              className={`min-h-[32px] px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                useSearch
+                  ? "bg-[#FF6B00]/12 border-[#FF6B00]/45 text-[#EA580C] dark:text-[#FB923C]"
+                  : "bg-white dark:bg-[#151518] border-[#E2E8F0] dark:border-[#26262B] text-[#64748B] dark:text-[#A1A1AA] hover:text-[#0F172A] dark:hover:text-white"
+              }`}
+            >
+              <Globe className="w-3.5 h-3.5 shrink-0" />
+              <span>Busca Google: {useSearch ? "ON" : "OFF"}</span>
+            </button>
+            {hasPreviousHistory && (
+              <span className="text-[11px] font-medium text-[#475569] dark:text-[#A1A1AA]">
+                Histórico salvo ·{" "}
+                <strong className="font-mono tabular-nums text-[#0F172A] dark:text-white">
+                  {previousMessagesCount}
+                </strong>{" "}
+                {previousMessagesCount === 1 ? "mensagem anterior" : "mensagens anteriores"}
+              </span>
+            )}
+          </div>
+
+          {hasPreviousHistory && (
             <button
               type="button"
               onClick={handleResetChat}
@@ -598,8 +641,8 @@ export const PersonalAiTab: React.FC<PersonalAiTabProps> = ({
               <Trash2 className="w-3.5 h-3.5" />
               <span>Apagar perguntas e respostas anteriores</span>
             </button>
-          </div>
-        )}
+          )}
+        </div>
 
         <div className="p-4 sm:p-5 space-y-4 max-h-[520px] overflow-y-auto">
           {state.personalChat.map((msg, msgIndex) => {
@@ -633,6 +676,7 @@ export const PersonalAiTab: React.FC<PersonalAiTabProps> = ({
                       <div className="ai-prose">
                         <ReactMarkdown>{msg.content}</ReactMarkdown>
                       </div>
+                      <GroundingSourcesList sources={msg.sources} />
                       {isStreamingThis && <AiStreamingFooter />}
                     </div>
                   ) : (

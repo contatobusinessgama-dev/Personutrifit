@@ -2,13 +2,50 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 
 const GEMINI_MODELS = [
-  "gemini-3.1-flash-lite",
-  "gemini-2.5-flash",
-  "gemini-2.5-flash-lite",
   "gemini-4-hydrogen",
+  "gemini-2.5-flash",
+  "gemini-3.1-flash-lite",
+  "gemini-2.5-flash-lite",
 ] as const;
 
-const FIRST_CHUNK_TIMEOUT_MS = 18000;
+const FIRST_CHUNK_TIMEOUT_MS = 26000;
+
+interface GroundingSource {
+  title: string;
+  uri: string;
+}
+
+function extractGroundingSources(
+  chunk: unknown,
+  seen: Map<string, GroundingSource>
+): void {
+  const candidates = (
+    chunk as {
+      candidates?: Array<{
+        groundingMetadata?: {
+          groundingChunks?: Array<{ web?: { uri?: string; title?: string } }>;
+        };
+      }>;
+    }
+  )?.candidates;
+  const groundingChunks = candidates?.[0]?.groundingMetadata?.groundingChunks;
+  if (!Array.isArray(groundingChunks)) return;
+
+  for (const item of groundingChunks) {
+    const rawUri = item?.web?.uri;
+    if (typeof rawUri !== "string") continue;
+    const uri = rawUri.trim();
+    if (!uri || seen.has(uri)) continue;
+    try {
+      const parsed = new URL(uri);
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") continue;
+      const title = item?.web?.title?.trim() || parsed.hostname.replace(/^www\./, "");
+      seen.set(uri, { title, uri });
+    } catch {
+      // ignore invalid URL
+    }
+  }
+}
 
 interface ChatHistoryItem {
   role: "user" | "assistant";
@@ -325,6 +362,7 @@ export default async function handler(
     history?: ChatHistoryItem[];
     context?: PersonalContext;
     model?: string;
+    useSearch?: boolean;
   };
   try {
     body = (await readJsonBody(req)) as typeof body;
@@ -342,7 +380,8 @@ export default async function handler(
     return;
   }
 
-  const { message, history, context, model } = body;
+  const { message, history, context, model, useSearch } = body;
+  const searchEnabled = useSearch !== false;
   if (!message || !message.trim()) {
     res.statusCode = 400;
     res.setHeader("Content-Type", "application/json; charset=utf-8");
@@ -385,7 +424,10 @@ export default async function handler(
     httpOptions: { headers: { "User-Agent": "aistudio-build" } },
   });
 
-  const idx = model ? GEMINI_MODELS.indexOf(model as (typeof GEMINI_MODELS)[number]) : -1;
+  const preferredModel = searchEnabled ? model || "gemini-4-hydrogen" : model;
+  const idx = preferredModel
+    ? GEMINI_MODELS.indexOf(preferredModel as (typeof GEMINI_MODELS)[number])
+    : -1;
   const modelsToTry =
     idx > 0
       ? [...GEMINI_MODELS.slice(idx), ...GEMINI_MODELS.slice(0, idx)]
@@ -395,12 +437,13 @@ export default async function handler(
   const contents = mapContents(history || [], message.trim());
 
   let lastErr: unknown = null;
-  let lastModel: string | undefined = model;
+  let lastModel: string | undefined = preferredModel;
   for (let i = 0; i < modelsToTry.length; i++) {
     const candidate = modelsToTry[i];
     lastModel = candidate;
     const modelStartedAt = Date.now();
     let emitted = false;
+    const sourcesMap = new Map<string, GroundingSource>();
     try {
       const isGemini3Or4 =
         candidate.startsWith("gemini-4-") || candidate.startsWith("gemini-3");
@@ -408,12 +451,11 @@ export default async function handler(
         ai.models.generateContentStream({
           model: candidate,
           contents,
-          config: isGemini3Or4
-            ? {
-                systemInstruction,
-                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-              }
-            : { systemInstruction },
+          config: {
+            systemInstruction,
+            ...(searchEnabled ? { tools: [{ googleSearch: {} }] } : {}),
+            ...(isGemini3Or4 ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+          },
         }),
         FIRST_CHUNK_TIMEOUT_MS,
         candidate
@@ -425,6 +467,7 @@ export default async function handler(
           ? await iterator.next()
           : await withTimeout(iterator.next(), FIRST_CHUNK_TIMEOUT_MS, `${candidate}:first`);
         if (next.done) break;
+        extractGroundingSources(next.value, sourcesMap);
         const text = next.value?.text;
         if (text) {
           emitted = true;
@@ -436,7 +479,14 @@ export default async function handler(
         throw new Error(`EMPTY_MODEL_RESPONSE: ${candidate}`);
       }
 
-      res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+      const sources = Array.from(sourcesMap.values());
+      res.write(
+        `data: ${JSON.stringify({
+          done: true,
+          model: candidate,
+          ...(sources.length > 0 ? { sources } : {}),
+        })}\n\n`
+      );
       res.end();
       return;
     } catch (err) {

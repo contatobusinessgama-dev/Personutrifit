@@ -7,24 +7,55 @@ import {
 
 /**
  * Centralized Gemini model fallback chain.
- * Attempts fast, healthy active models first and rotates automatically on
- * model-not-found (404), transient server errors (500/503/504), or stall timeouts.
+ * Prioritizes gemini-4-hydrogen (with Google Search grounding support) and
+ * rotates automatically on model-not-found (404), transient server errors, or timeouts.
  */
 export const GEMINI_MODELS = [
-  "gemini-3.1-flash-lite",
-  "gemini-2.5-flash",
-  "gemini-2.5-flash-lite",
   "gemini-4-hydrogen",
+  "gemini-2.5-flash",
+  "gemini-3.1-flash-lite",
+  "gemini-2.5-flash-lite",
 ] as const;
 
 export type GeminiModelName = (typeof GEMINI_MODELS)[number];
 
+export interface GroundingSource {
+  title: string;
+  uri: string;
+}
+
 export type FallbackGenerateParams = Omit<GenerateContentParameters, "model"> & {
   preferredModel?: string;
   timeoutMs?: number;
+  useSearch?: boolean;
 };
 
-const FIRST_CHUNK_TIMEOUT_MS = 18000;
+const FIRST_CHUNK_TIMEOUT_MS = 26000;
+
+export function extractGroundingSources(
+  response: GenerateContentResponse | undefined,
+  seen: Map<string, GroundingSource>
+): void {
+  const chunks = response?.candidates?.[0]?.groundingMetadata?.groundingChunks;
+  if (!Array.isArray(chunks)) return;
+
+  for (const chunk of chunks) {
+    const rawUri = chunk?.web?.uri;
+    if (typeof rawUri !== "string") continue;
+    const uri = rawUri.trim();
+    if (!uri || seen.has(uri)) continue;
+
+    try {
+      const parsed = new URL(uri);
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") continue;
+      const rawTitle = typeof chunk?.web?.title === "string" ? chunk.web.title.trim() : "";
+      const title = rawTitle || parsed.hostname.replace(/^www\./, "");
+      seen.set(uri, { title, uri });
+    } catch {
+      // Ignore malformed URLs
+    }
+  }
+}
 
 function buildRotationList(preferredModel?: string): readonly GeminiModelName[] {
   if (!preferredModel) return GEMINI_MODELS;
@@ -38,18 +69,31 @@ function buildRotationList(preferredModel?: string): readonly GeminiModelName[] 
 
 function buildConfigForModel(
   model: string,
-  baseConfig?: GenerateContentParameters["config"]
+  baseConfig?: GenerateContentParameters["config"],
+  useSearch?: boolean
 ): GenerateContentParameters["config"] {
+  const nextConfig: GenerateContentParameters["config"] = {
+    ...baseConfig,
+  };
+
+  if (useSearch) {
+    const existingTools = Array.isArray(nextConfig.tools) ? nextConfig.tools : [];
+    const hasGoogleSearch = existingTools.some(
+      (t) => typeof t === "object" && t !== null && "googleSearch" in t
+    );
+    if (!hasGoogleSearch) {
+      nextConfig.tools = [...existingTools, { googleSearch: {} }];
+    }
+  }
+
   if (model.startsWith("gemini-4-") || model.startsWith("gemini-3")) {
-    return {
-      ...baseConfig,
-      thinkingConfig: {
-        thinkingLevel: ThinkingLevel.LOW,
-        ...baseConfig?.thinkingConfig,
-      },
+    nextConfig.thinkingConfig = {
+      thinkingLevel: ThinkingLevel.LOW,
+      ...baseConfig?.thinkingConfig,
     };
   }
-  return baseConfig;
+
+  return nextConfig;
 }
 
 function resolveServerGeminiApiKey(): string {
@@ -219,13 +263,17 @@ function logServerAiError(details: {
  */
 export async function generateWithFallback(
   params: FallbackGenerateParams
-): Promise<{ response: GenerateContentResponse; model: GeminiModelName }> {
+): Promise<{
+  response: GenerateContentResponse;
+  model: GeminiModelName;
+  sources: GroundingSource[];
+}> {
   const ai = getGeminiClient();
   if (!ai) {
     throw new Error("MISSING_API_KEY");
   }
 
-  const { preferredModel, timeoutMs, ...sdkParams } = params;
+  const { preferredModel, timeoutMs, useSearch, ...sdkParams } = params;
   const modelsToTry = buildRotationList(preferredModel);
   const effectiveTimeout = Math.max(5000, timeoutMs ?? FIRST_CHUNK_TIMEOUT_MS);
   let lastError: unknown;
@@ -238,12 +286,14 @@ export async function generateWithFallback(
         ai.models.generateContent({
           ...sdkParams,
           model,
-          config: buildConfigForModel(model, sdkParams.config),
+          config: buildConfigForModel(model, sdkParams.config, useSearch),
         }),
         effectiveTimeout,
         model
       );
-      return { response, model };
+      const sourcesMap = new Map<string, GroundingSource>();
+      extractGroundingSources(response, sourcesMap);
+      return { response, model, sources: Array.from(sourcesMap.values()) };
     } catch (err) {
       lastError = err;
       const hasNext = i < modelsToTry.length - 1;
@@ -272,13 +322,13 @@ export async function generateStreamWithFallback(
   params: FallbackGenerateParams,
   onChunk: (text: string) => void,
   endpoint?: string
-): Promise<{ model: GeminiModelName }> {
+): Promise<{ model: GeminiModelName; sources: GroundingSource[] }> {
   const ai = getGeminiClient();
   if (!ai) {
     throw new Error("MISSING_API_KEY");
   }
 
-  const { preferredModel, ...sdkParams } = params;
+  const { preferredModel, useSearch, ...sdkParams } = params;
   const modelsToTry = buildRotationList(preferredModel);
   let lastError: unknown;
 
@@ -286,13 +336,14 @@ export async function generateStreamWithFallback(
     const model = modelsToTry[i];
     const startedAt = Date.now();
     let emittedAnyChunk = false;
+    const sourcesMap = new Map<string, GroundingSource>();
 
     try {
       const stream = await withTimeout(
         ai.models.generateContentStream({
           ...sdkParams,
           model,
-          config: buildConfigForModel(model, sdkParams.config),
+          config: buildConfigForModel(model, sdkParams.config, useSearch),
         }),
         FIRST_CHUNK_TIMEOUT_MS,
         model
@@ -304,6 +355,7 @@ export async function generateStreamWithFallback(
           ? await iterator.next()
           : await withTimeout(iterator.next(), FIRST_CHUNK_TIMEOUT_MS, `${model}:first-chunk`);
         if (nextResult.done) break;
+        extractGroundingSources(nextResult.value, sourcesMap);
         const text = nextResult.value?.text;
         if (text) {
           emittedAnyChunk = true;
@@ -315,7 +367,7 @@ export async function generateStreamWithFallback(
         throw new Error(`EMPTY_MODEL_RESPONSE: ${model} returned no text`);
       }
 
-      return { model };
+      return { model, sources: Array.from(sourcesMap.values()) };
     } catch (err) {
       lastError = err;
       const hasNext = i < modelsToTry.length - 1;

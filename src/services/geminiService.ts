@@ -1,15 +1,15 @@
-import { ChatMessage } from "../types";
+import { ChatMessage, GroundingSource } from "../types";
 
 /**
  * Active Gemini model rotation list (ordered by preference).
- * Deprecated models (such as gemini-2.0-flash) are excluded in favor of
- * currently supported Flash/Hydrogen models.
+ * Prioritizes gemini-4-hydrogen (with Google Search grounding support) and
+ * excludes deprecated models.
  */
 export const GEMINI_FALLBACK_MODELS = [
-  "gemini-3.1-flash-lite",
-  "gemini-2.5-flash",
-  "gemini-2.5-flash-lite",
   "gemini-4-hydrogen",
+  "gemini-2.5-flash",
+  "gemini-3.1-flash-lite",
+  "gemini-2.5-flash-lite",
 ] as const;
 
 export type GeminiFallbackModel = (typeof GEMINI_FALLBACK_MODELS)[number];
@@ -408,7 +408,9 @@ export interface GenerateWithFallbackParams {
   message: string;
   history: ChatMessage[];
   context: Record<string, unknown>;
+  useSearch?: boolean;
   onChunk?: (fullText: string) => void;
+  onSources?: (sources: GroundingSource[]) => void;
   onRetry?: (info: AiRetryInfo) => void;
   onStateChange?: (phase: AiLoadingPhase, retryInfo?: AiRetryInfo | null) => void;
   signal?: AbortSignal;
@@ -432,7 +434,7 @@ function isModelNotFoundSignal(status?: number, code?: string, message?: string)
   return status === 404 && lower.includes("modelo");
 }
 
-const CLIENT_REQUEST_TIMEOUT_MS = 35000;
+const CLIENT_REQUEST_TIMEOUT_MS = 45000;
 const DEFAULT_MAX_RETRIES = 3;
 const DEFAULT_BASE_DELAY_MS = 900;
 const DEFAULT_MAX_DELAY_MS = 8000;
@@ -484,6 +486,7 @@ async function requestStreamForModel(
         message: params.message,
         history: cleanHistory,
         context: params.context,
+        ...(typeof params.useSearch === "boolean" ? { useSearch: params.useSearch } : {}),
       }),
       signal: controller.signal,
     });
@@ -677,6 +680,7 @@ async function requestStreamForModel(
       let parsed: {
         text?: string;
         done?: boolean;
+        sources?: Array<{ title?: string; uri?: string }>;
         error?: string;
         code?: string;
         status?: number;
@@ -729,6 +733,33 @@ async function requestStreamForModel(
         }
         accumulated += parsed.text;
         params.onChunk?.(accumulated);
+      }
+      if (Array.isArray(parsed.sources) && parsed.sources.length > 0) {
+        const validSources: GroundingSource[] = [];
+        const seenUris = new Set<string>();
+        for (const item of parsed.sources) {
+          if (typeof item?.uri !== "string") continue;
+          const uri = item.uri.trim();
+          if (!uri || seenUris.has(uri)) continue;
+          if (!/^https?:\/\//i.test(uri)) continue;
+          seenUris.add(uri);
+          let fallbackHost = uri;
+          try {
+            fallbackHost = new URL(uri).hostname.replace(/^www\./, "");
+          } catch {
+            // keep uri
+          }
+          validSources.push({
+            uri,
+            title:
+              typeof item.title === "string" && item.title.trim()
+                ? item.title.trim()
+                : fallbackHost,
+          });
+        }
+        if (validSources.length > 0) {
+          params.onSources?.(validSources);
+        }
       }
     }
   };
@@ -985,6 +1016,7 @@ export async function generateWithFallback(
 
         // Clear any partial chunk before retrying so the bubble displays the typing/retry indicator cleanly
         params.onChunk?.("");
+        params.onSources?.([]);
         params.onRetry?.(retryInfo);
         params.onStateChange?.("retrying", retryInfo);
 

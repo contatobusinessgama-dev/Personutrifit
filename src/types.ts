@@ -199,12 +199,18 @@ export interface BodyMeasurement {
   thighCm?: number;
 }
 
+export interface GroundingSource {
+  title: string;
+  uri: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
   timestamp: string;
   isWorkoutPlan?: boolean;
+  sources?: GroundingSource[];
 }
 
 export type WaterReminderIntervalMin = 30 | 45 | 60 | 90 | 120;
